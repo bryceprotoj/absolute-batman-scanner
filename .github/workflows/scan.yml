@@ -1,0 +1,51 @@
+name: Scan eBay for Absolute Batman deals
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"   # every 15 minutes (GitHub may run it a few minutes late)
+  workflow_dispatch:          # lets you press "Run workflow" by hand
+
+permissions:
+  contents: write             # needed to save seen.json so you don't get repeat alerts
+
+concurrency:
+  group: scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install -r requirements.txt
+
+      - name: Scan
+        env:
+          EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
+          EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          COMPS_CSV_URL: ${{ vars.COMPS_CSV_URL }}
+          # Deal rules. Change these numbers, or override them under
+          # Settings > Secrets and variables > Actions > Variables.
+          DEAL_RATIO: ${{ vars.DEAL_RATIO || '0.5' }}
+          MIN_SAVINGS: ${{ vars.MIN_SAVINGS || '20' }}
+          MAX_PRICE: ${{ vars.MAX_PRICE }}
+          AUCTION_HOURS: ${{ vars.AUCTION_HOURS || '6' }}
+          LOCAL_TZ: America/Chicago
+        run: python scanner.py
+
+      - name: Save alert history
+        run: |
+          if [ -n "$(git status --porcelain seen.json)" ]; then
+            git config user.name "deal-scanner"
+            git config user.email "deal-scanner@users.noreply.github.com"
+            git add seen.json
+            git commit -m "Update alert history"
+            git push
+          fi
