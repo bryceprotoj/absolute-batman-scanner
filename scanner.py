@@ -1,0 +1,359 @@
+"""Absolute Batman eBay deal scanner.
+
+Searches eBay (Browse API) for Absolute Batman listings, matches each one to a
+row in the comp sheet (issue + cover + grade), and sends a phone alert through
+ntfy when the price plus shipping is at or below DEAL_RATIO of market value.
+
+Settings come from environment variables (GitHub secrets / workflow env):
+  EBAY_CLIENT_ID, EBAY_CLIENT_SECRET   eBay production keyset (required)
+  NTFY_TOPIC                           private ntfy topic name (required unless DRY_RUN)
+  COMPS_CSV_URL                        published-CSV link to the Google Sheet (optional;
+                                       falls back to comps.csv in this repo)
+  DEAL_RATIO      default 0.5          alert when total <= ratio * market value
+  MIN_SAVINGS     default 20           and market value - total >= this many dollars
+  MAX_PRICE       default none         skip anything with a total above this
+  AUCTION_HOURS   default 6            only auctions ending within this many hours
+  DRY_RUN         "1" prints alerts instead of sending them
+"""
+
+import base64
+import csv
+import io
+import json
+import os
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import requests
+
+LOCAL_TZ = os.environ.get("LOCAL_TZ") or "America/Chicago"
+
+EBAY_TOKEN_URL = "https://api.ebay.com/identity/v1/oauth2/token"
+EBAY_SEARCH_URL = "https://api.ebay.com/buy/browse/v1/item_summary/search"
+COMICS_CATEGORY = "63"  # Collectibles > Comic Books & Memorabilia
+SEEN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seen.json")
+LOCAL_COMPS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "comps.csv")
+
+# Anything with these words is skipped for every comp row.
+GLOBAL_EXCLUDE = [
+    r"reprints?", r"facsimile", r"lots?", r"sets?", r"run", r"bundle", r"collection",
+    r"you pick", r"u pick", r"pick", r"choose", r"noir", r"2nd", r"3rd", r"4th", r"5th",
+    r"second print(ing)?", r"third print(ing)?", r"digital", r"poster", r"art print",
+    r"tpb", r"trade paperback", r"hardcover", r"hc", r"omnibus", r"deluxe", r"annual",
+    r"special", r"preview", r"replica", r"funko", r"figure", r"shirt", r"pgx",
+    r"#\s*\d+\s*-\s*#?\s*\d+", r"\d+\s*-\s*\d+\s*(set|run|lot)",
+]
+
+# Words that mean "not the plain Cover A". Rows whose Cover is "Cover A" reject these.
+VARIANT_WORDS = [
+    r"variant", r"virgin", r"foil", r"ratio", r"incentive", r"1\s*:\s*\d+", r"sketch",
+    r"blank", r"gerads", r"lee", r"young", r"jock", r"fernandez", r"akira", r"mann",
+    r"nycc", r"sdcc", r"exclusive", r"homage", r"ashcan", r"card\s*stock", r"cardstock",
+    r"cover [b-z]", r"cvr [b-z]", r"webstore", r"convention", r"retailer", r"murphy",
+    r"jimenez", r"spoiler", r"open order", r"wraparound", r"tan", r"felix",
+]
+
+GRADE_COMPANIES = r"(cgc|cbcs)"
+RAW_HINTS = [r"ready", r"potential", r"candidate", r"not graded", r"ungraded", r"raw", r"worthy"]
+
+
+def word_re(pattern):
+    return re.compile(r"(?<![a-z0-9])(?:" + pattern + r")(?![a-z0-9])", re.I)
+
+
+GLOBAL_EXCLUDE_RE = [word_re(p) for p in GLOBAL_EXCLUDE]
+VARIANT_RE = [word_re(p) for p in VARIANT_WORDS]
+RAW_HINT_RE = [word_re(p) for p in RAW_HINTS]
+
+
+def money(text):
+    text = str(text or "").replace("$", "").replace(",", "").strip()
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def split_terms(cell):
+    return [t.strip().lower() for t in str(cell or "").split(",") if t.strip()]
+
+
+# ---------------------------------------------------------------- comps
+
+def load_comps():
+    url = os.environ.get("COMPS_CSV_URL", "").strip()
+    if url:
+        resp = requests.get(url, timeout=30)
+        resp.raise_for_status()
+        text = resp.content.decode("utf-8-sig")
+        source = "Google Sheet"
+    else:
+        with open(LOCAL_COMPS, encoding="utf-8-sig") as f:
+            text = f.read()
+        source = "comps.csv"
+    comps = []
+    for row in csv.DictReader(io.StringIO(text)):
+        issue = str(row.get("Issue", "")).strip()
+        value = money(row.get("Market value ($)"))
+        if not issue.isdigit() or not value:
+            continue
+        grade = str(row.get("Grade", "")).strip().lower()
+        grade = "raw" if grade.startswith("raw") else grade
+        comps.append({
+            "issue": int(issue),
+            "cover": str(row.get("Cover", "")).strip() or "Cover A",
+            "grade": grade,
+            "value": value,
+            "include": split_terms(row.get("Title must include")),
+            "exclude": split_terms(row.get("Title must exclude")),
+        })
+    print(f"Loaded {len(comps)} comp rows from {source}")
+    return comps
+
+
+# ---------------------------------------------------------------- title parsing
+
+ISSUE_RE = re.compile(
+    r"absolute\s+batman\s*(?:\(\s*20\d\d\s*\)\s*)?(?:vol\.?\s*\d+\s*)?(?:issue\s*)?#?\s*(\d{1,3})"
+    r"(?!\s*[:/\-]\s*\d)(?![\d.])",
+    re.I,
+)
+HASH_RE = re.compile(r"#\s*(\d{1,3})(?![\d:])")
+
+
+def parse_issue(title):
+    m = ISSUE_RE.search(title)
+    if m:
+        return int(m.group(1))
+    nums = {int(n) for n in HASH_RE.findall(title)}
+    return nums.pop() if len(nums) == 1 else None
+
+
+def parse_grade(title):
+    """Return 'raw', a grade string like '9.8', or None when unclear."""
+    t = title.lower()
+    has_company = re.search(r"(?<![a-z])" + GRADE_COMPANIES + r"(?![a-z])", t)
+    if not has_company:
+        return "raw"
+    if any(r.search(t) for r in RAW_HINT_RE):
+        return "raw"  # "CGC 9.8 ready", "potential 9.8"
+    m = re.search(GRADE_COMPANIES + r"[^0-9]{0,25}?(10(?:\.0)?|[1-9]\.\d)(?!\d)", t)
+    if m:
+        g = m.group(2)
+    else:
+        m = re.search(r"(?<![\d.:])(10\.0|9\.\d|[1-8]\.[05])(?!\d)[^a-z0-9]{0,6}" + GRADE_COMPANIES, t)
+        if not m:
+            return None
+        g = m.group(1)
+    return "10" if g.startswith("10") else g
+
+
+def term_present(term, title):
+    return word_re(re.escape(term)).search(title) is not None
+
+
+def match_comp(title, comps):
+    """Find the comp row for a listing title, or (None, reason)."""
+    for r in GLOBAL_EXCLUDE_RE:
+        if r.search(title):
+            return None, f"excluded word '{r.search(title).group(0)}'"
+    issue = parse_issue(title)
+    if issue is None:
+        return None, "no issue number"
+    grade = parse_grade(title)
+    if grade is None:
+        return None, "graded but grade unclear"
+    candidates = [c for c in comps if c["issue"] == issue and c["grade"] == grade]
+    if not candidates:
+        return None, f"no comp for #{issue} {grade}"
+    # Specific variant rows first, then Cover A.
+    for c in sorted(candidates, key=lambda c: -len(c["include"])):
+        if any(term_present(t, title) for t in c["exclude"]):
+            continue
+        if c["include"]:
+            if all(term_present(t, title) for t in c["include"]):
+                return c, "ok"
+            continue
+        if c["cover"].lower() == "cover a" and any(r.search(title) for r in VARIANT_RE):
+            continue
+        return c, "ok"
+    return None, f"#{issue} {grade} variant not in comps"
+
+
+# ---------------------------------------------------------------- eBay
+
+def ebay_token():
+    cid = os.environ["EBAY_CLIENT_ID"]
+    secret = os.environ["EBAY_CLIENT_SECRET"]
+    auth = base64.b64encode(f"{cid}:{secret}".encode()).decode()
+    resp = requests.post(
+        EBAY_TOKEN_URL,
+        headers={"Authorization": f"Basic {auth}", "Content-Type": "application/x-www-form-urlencoded"},
+        data={"grant_type": "client_credentials", "scope": "https://api.ebay.com/oauth/api_scope"},
+        timeout=30,
+    )
+    resp.raise_for_status()
+    return resp.json()["access_token"]
+
+
+def ebay_search(token, filters, sort, pages=2):
+    headers = {"Authorization": f"Bearer {token}", "X-EBAY-C-MARKETPLACE-ID": "EBAY_US"}
+    items = []
+    for page in range(pages):
+        params = {
+            "q": "absolute batman",
+            "category_ids": COMICS_CATEGORY,
+            "filter": ",".join(filters),
+            "sort": sort,
+            "limit": 200,
+            "offset": page * 200,
+        }
+        resp = requests.get(EBAY_SEARCH_URL, headers=headers, params=params, timeout=30)
+        resp.raise_for_status()
+        data = resp.json()
+        batch = data.get("itemSummaries", [])
+        items.extend(batch)
+        if len(batch) < 200:
+            break
+    return items
+
+
+def listing_total(item):
+    """(item price, shipping, shipping_known) using current bid for auctions."""
+    is_auction = "AUCTION" in item.get("buyingOptions", []) and "FIXED_PRICE" not in item.get("buyingOptions", [])
+    price_obj = item.get("currentBidPrice") if is_auction and item.get("currentBidPrice") else item.get("price")
+    price = money((price_obj or {}).get("value"))
+    ship, known = 0.0, False
+    for opt in item.get("shippingOptions", []) or []:
+        cost = money((opt.get("shippingCost") or {}).get("value"))
+        if cost is not None:
+            ship, known = cost, True
+            break
+    return price, ship, known, is_auction
+
+
+# ---------------------------------------------------------------- alerts
+
+def load_seen():
+    try:
+        with open(SEEN_FILE) as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def save_seen(seen):
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+    seen = {k: v for k, v in seen.items() if v.get("at", "") >= cutoff}
+    with open(SEEN_FILE, "w") as f:
+        json.dump(seen, f, indent=1, sort_keys=True)
+
+
+def ascii_only(text):
+    return text.encode("ascii", "ignore").decode()
+
+
+def send_alert(deal, dry_run):
+    item, comp = deal["item"], deal["comp"]
+    pct = round(100 * deal["total"] / comp["value"])
+    kind = "AUCTION" if deal["auction"] else "BUY IT NOW"
+    title = f"{kind}: #{comp['issue']} {comp['cover']} {comp['grade'].upper()} at {pct}% of market"
+    ship_txt = f"+ ${deal['ship']:.2f} ship" if deal["ship_known"] else "+ shipping (calculated)"
+    lines = [
+        item.get("title", ""),
+        f"${deal['price']:.2f} {ship_txt} = ${deal['total']:.2f}",
+        f"Market ${comp['value']:.2f}, saving ${comp['value'] - deal['total']:.2f}",
+    ]
+    if deal["auction"]:
+        end = item.get("itemEndDate", "")
+        try:
+            local = datetime.fromisoformat(end.replace("Z", "+00:00")).astimezone(ZoneInfo(LOCAL_TZ))
+            end = local.strftime("%a %-I:%M %p %Z")
+        except ValueError:
+            end += " UTC"
+        lines.append(f"Current bid, {item.get('bidCount', 0)} bids, ends {end}")
+    body = "\n".join(lines)
+    if dry_run:
+        print(f"\n[ALERT] {title}\n{body}\n{item.get('itemWebUrl')}")
+        return
+    topic = os.environ["NTFY_TOPIC"]
+    requests.post(
+        f"https://ntfy.sh/{topic}",
+        data=body.encode("utf-8"),
+        headers={
+            "Title": ascii_only(title),
+            "Click": item.get("itemWebUrl", ""),
+            "Tags": "bat,moneybag",
+            "Priority": "high" if pct <= 35 else "default",
+        },
+        timeout=30,
+    ).raise_for_status()
+
+
+# ---------------------------------------------------------------- main
+
+def evaluate(items, comps, cfg, seen):
+    deals, skipped = [], {}
+    for item in items:
+        item_id = item.get("itemId")
+        title = item.get("title", "")
+        comp, reason = match_comp(title, comps)
+        if not comp:
+            skipped[reason.split(" '")[0]] = skipped.get(reason.split(" '")[0], 0) + 1
+            continue
+        price, ship, ship_known, auction = listing_total(item)
+        if price is None:
+            continue
+        total = price + ship
+        if cfg["max_price"] and total > cfg["max_price"]:
+            continue
+        if total > cfg["ratio"] * comp["value"] or comp["value"] - total < cfg["min_savings"]:
+            continue
+        if item_id in seen:
+            continue
+        deals.append({"item": item, "comp": comp, "price": price, "ship": ship,
+                      "ship_known": ship_known, "total": total, "auction": auction})
+    return deals, skipped
+
+
+def main():
+    cfg = {
+        "ratio": float(os.environ.get("DEAL_RATIO") or 0.5),
+        "min_savings": float(os.environ.get("MIN_SAVINGS") or 20),
+        "max_price": money(os.environ.get("MAX_PRICE")),
+        "auction_hours": float(os.environ.get("AUCTION_HOURS") or 6),
+    }
+    dry_run = os.environ.get("DRY_RUN") == "1"
+    comps = load_comps()
+    seen = load_seen()
+    token = ebay_token()
+
+    now = datetime.now(timezone.utc)
+    end = now + timedelta(hours=cfg["auction_hours"])
+    iso = lambda d: d.strftime("%Y-%m-%dT%H:%M:%SZ")
+    common = ["deliveryCountry:US", "priceCurrency:USD"]
+    bin_items = ebay_search(token, common + ["buyingOptions:{FIXED_PRICE|BEST_OFFER}"], "newlyListed")
+    auction_items = ebay_search(
+        token, common + ["buyingOptions:{AUCTION}", f"itemEndDate:[{iso(now)}..{iso(end)}]"], "endingSoonest"
+    )
+    print(f"Fetched {len(bin_items)} Buy It Now and {len(auction_items)} auctions ending within {cfg['auction_hours']:g}h")
+
+    by_id = {i["itemId"]: i for i in bin_items + auction_items if i.get("itemId")}
+    deals, skipped = evaluate(by_id.values(), comps, cfg, seen)
+    print("Skipped:", json.dumps(skipped, sort_keys=True))
+    print(f"Deals found: {len(deals)}")
+
+    for deal in sorted(deals, key=lambda d: d["total"] / d["comp"]["value"]):
+        try:
+            send_alert(deal, dry_run)
+            seen[deal["item"]["itemId"]] = {"at": now.isoformat(), "total": round(deal["total"], 2)}
+        except requests.RequestException as e:
+            print("Alert failed:", e, file=sys.stderr)
+    if not dry_run:
+        save_seen(seen)
+
+
+if __name__ == "__main__":
+    main()
