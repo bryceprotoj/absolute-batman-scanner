@@ -13,7 +13,8 @@ Settings come from environment variables (GitHub secrets / workflow env):
   MIN_SAVINGS     default 20           and market value - total >= this many dollars
   MAX_PRICE       default none         skip anything with a total above this
   AUCTION_HOURS   default 6            only auctions ending within this many hours
-  REMIND_MINUTES  default 20           re-alert an auction this close to its end if still a deal
+  REMIND_MINUTES  default 25           re-alert an auction this close to its end if still a deal
+  AUCTION_EVERY   default 15           minutes between auction searches (Buy It Now runs every time)
   DRY_RUN         "1" prints alerts instead of sending them
 """
 
@@ -233,6 +234,7 @@ def ebay_token():
     return resp.json()["access_token"]
 
 
+AUCTION_MARK = "_last_auction_scan"  # stored in seen.json
 MISSPELL_QUERY = "(absolut,abs,absoulte,absolte,abslute) batman"
 
 
@@ -443,7 +445,8 @@ def main():
         "min_savings": float(os.environ.get("MIN_SAVINGS") or 20),
         "max_price": money(os.environ.get("MAX_PRICE")),
         "auction_hours": float(os.environ.get("AUCTION_HOURS") or 6),
-        "remind_minutes": float(os.environ.get("REMIND_MINUTES") or 20),
+        "remind_minutes": float(os.environ.get("REMIND_MINUTES") or 25),
+        "auction_every": float(os.environ.get("AUCTION_EVERY") or 15),
     }
     dry_run = os.environ.get("DRY_RUN") == "1"
     comps = load_comps()
@@ -455,16 +458,28 @@ def main():
     iso = lambda d: d.strftime("%Y-%m-%dT%H:%M:%SZ")
     common = ["deliveryCountry:US", "priceCurrency:USD"]
     bin_items = ebay_search(token, common + ["buyingOptions:{FIXED_PRICE|BEST_OFFER}"], "newlyListed")
-    auction_items = ebay_search(
-        token, common + ["buyingOptions:{AUCTION}", f"itemEndDate:[{iso(now)}..{iso(end)}]"], "endingSoonest"
-    )
     bin_items += ebay_search(token, common + ["buyingOptions:{FIXED_PRICE|BEST_OFFER}"], "newlyListed",
                              pages=1, q=MISSPELL_QUERY)
-    auction_items += ebay_search(
-        token, common + ["buyingOptions:{AUCTION}", f"itemEndDate:[{iso(now)}..{iso(end)}]"], "endingSoonest",
-        pages=1, q=MISSPELL_QUERY,
-    )
-    print(f"Fetched {len(bin_items)} Buy It Now and {len(auction_items)} auctions ending within {cfg['auction_hours']:g}h")
+
+    # Auctions only every AUCTION_EVERY minutes (Buy It Now goes every run).
+    last = (seen.get(AUCTION_MARK) or {}).get("at")
+    try:
+        since = (now - datetime.fromisoformat(last)).total_seconds() / 60 if last else None
+    except ValueError:
+        since = None
+    auction_items = []
+    if since is None or since >= cfg["auction_every"] - 1:
+        auction_items = ebay_search(
+            token, common + ["buyingOptions:{AUCTION}", f"itemEndDate:[{iso(now)}..{iso(end)}]"], "endingSoonest"
+        )
+        auction_items += ebay_search(
+            token, common + ["buyingOptions:{AUCTION}", f"itemEndDate:[{iso(now)}..{iso(end)}]"], "endingSoonest",
+            pages=1, q=MISSPELL_QUERY,
+        )
+        seen[AUCTION_MARK] = {"at": now.isoformat()}
+        print(f"Fetched {len(bin_items)} Buy It Now and {len(auction_items)} auctions ending within {cfg['auction_hours']:g}h")
+    else:
+        print(f"Fetched {len(bin_items)} Buy It Now; auctions skipped (last checked {since:.0f} min ago)")
 
     by_id = {i["itemId"]: i for i in bin_items + auction_items if i.get("itemId")}
     deals, skipped = evaluate(by_id.values(), comps, cfg, seen)
