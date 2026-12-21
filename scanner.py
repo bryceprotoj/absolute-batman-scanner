@@ -13,6 +13,7 @@ Settings come from environment variables (GitHub secrets / workflow env):
   MIN_SAVINGS     default 20           and market value - total >= this many dollars
   MAX_PRICE       default none         skip anything with a total above this
   AUCTION_HOURS   default 6            only auctions ending within this many hours
+  REMIND_MINUTES  default 20           re-alert an auction this close to its end if still a deal
   DRY_RUN         "1" prints alerts instead of sending them
 """
 
@@ -291,11 +292,30 @@ def ascii_only(text):
     return text.encode("ascii", "ignore").decode()
 
 
-def send_alert(deal, dry_run):
+def minutes_left(item, now):
+    try:
+        end = datetime.fromisoformat(item.get("itemEndDate", "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (end - now).total_seconds() / 60
+
+
+def send_alert(deal, dry_run, reminder=False):
+    """Buy It Now = urgent. Auctions = normal heads-up, then a high-priority
+    reminder shortly before the end if the price is still a deal."""
     item, comp = deal["item"], deal["comp"]
     pct = round(100 * deal["total"] / comp["value"])
-    kind = "AUCTION" if deal["auction"] else "BUY IT NOW"
-    title = f"{kind}: #{comp['issue']} {comp['cover']} {comp['grade'].upper()} at {pct}% of market"
+    book = f"#{comp['issue']} {comp['cover']} {comp['grade'].upper()}"
+    if not deal["auction"]:
+        title = f"BUY IT NOW: {book} at {pct}% of market"
+        priority, tags = "urgent", "rotating_light,moneybag"
+    elif reminder:
+        mins = max(1, round(deal.get("minutes_left") or 0))
+        title = f"ENDING IN {mins} MIN: {book} still at {pct}% of market"
+        priority, tags = "high", "alarm_clock,bat"
+    else:
+        title = f"AUCTION: {book} at {pct}% of market"
+        priority, tags = "default", "bat"
     ship_txt = f"+ ${deal['ship']:.2f} ship" if deal["ship_known"] else "+ shipping (calculated)"
     lines = [
         item.get("title", ""),
@@ -310,6 +330,8 @@ def send_alert(deal, dry_run):
         except ValueError:
             end += " UTC"
         lines.append(f"Current bid, {item.get('bidCount', 0)} bids, ends {end}")
+        if not reminder:
+            lines.append("You'll get a reminder near the end if it's still a deal.")
     body = "\n".join(lines)
     if dry_run:
         print(f"\n[ALERT] {title}\n{body}\n{item.get('itemWebUrl')}")
@@ -321,8 +343,8 @@ def send_alert(deal, dry_run):
         headers={
             "Title": ascii_only(title),
             "Click": item.get("itemWebUrl", ""),
-            "Tags": "bat,moneybag",
-            "Priority": "high" if pct <= 35 else "default",
+            "Tags": tags,
+            "Priority": priority,
         },
         timeout=30,
     ).raise_for_status()
@@ -354,12 +376,39 @@ def evaluate(items, comps, cfg, seen):
     return deals, skipped
 
 
+def auction_reminders(items, comps, cfg, seen, now):
+    """Auctions we already alerted on that are about to end and are still a deal."""
+    due = []
+    for item in items:
+        entry = seen.get(item.get("itemId"))
+        if not entry or entry.get("reminded"):
+            continue
+        price, ship, ship_known, auction = listing_total(item)
+        if not auction or price is None:
+            continue
+        left = minutes_left(item, now)
+        if left is None or left <= 0 or left > cfg["remind_minutes"]:
+            continue
+        entry["reminded"] = True  # only ever one reminder per auction
+        comp, _ = match_comp(item.get("title", ""), comps)
+        if not comp:
+            continue
+        total = price + ship
+        if total > cfg["ratio"] * comp["value"] or comp["value"] - total < cfg["min_savings"]:
+            print(f"No reminder for {item.get('itemId')}: price rose to ${total:.2f}")
+            continue
+        due.append({"item": item, "comp": comp, "price": price, "ship": ship, "ship_known": ship_known,
+                    "total": total, "auction": True, "minutes_left": left})
+    return due
+
+
 def main():
     cfg = {
         "ratio": float(os.environ.get("DEAL_RATIO") or 0.5),
         "min_savings": float(os.environ.get("MIN_SAVINGS") or 20),
         "max_price": money(os.environ.get("MAX_PRICE")),
         "auction_hours": float(os.environ.get("AUCTION_HOURS") or 6),
+        "remind_minutes": float(os.environ.get("REMIND_MINUTES") or 20),
     }
     dry_run = os.environ.get("DRY_RUN") == "1"
     comps = load_comps()
@@ -387,12 +436,27 @@ def main():
     print("Skipped:", json.dumps(skipped, sort_keys=True))
     print(f"Deals found: {len(deals)}")
 
+    reminders = auction_reminders(auction_items, comps, cfg, seen, now)
+    print(f"Auction reminders: {len(reminders)}")
+
     for deal in sorted(deals, key=lambda d: d["total"] / d["comp"]["value"]):
         try:
-            send_alert(deal, dry_run)
-            seen[deal["item"]["itemId"]] = {"at": now.isoformat(), "total": round(deal["total"], 2)}
+            # An auction first spotted inside the reminder window gets one
+            # "ending soon" alert instead of two alerts.
+            left = minutes_left(deal["item"], now) if deal["auction"] else None
+            late = left is not None and 0 < left <= cfg["remind_minutes"]
+            if late:
+                deal["minutes_left"] = left
+            send_alert(deal, dry_run, reminder=late)
+            seen[deal["item"]["itemId"]] = {"at": now.isoformat(), "total": round(deal["total"], 2),
+                                            "auction": deal["auction"], "reminded": late or not deal["auction"]}
         except requests.RequestException as e:
             print("Alert failed:", e, file=sys.stderr)
+    for deal in reminders:
+        try:
+            send_alert(deal, dry_run, reminder=True)
+        except requests.RequestException as e:
+            print("Reminder failed:", e, file=sys.stderr)
     if not dry_run:
         save_seen(seen)
 
