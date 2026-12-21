@@ -366,64 +366,128 @@ def compact_ranges(nums):
     return ", ".join(out)
 
 
-def evaluate_lots(items, comps, cfg, seen):
+LATER_PRINT_RE = re.compile(r"\b(2nd|3rd|4th|5th|second|third|fourth|later)\s*(print|ptg)|\breprint", re.I)
+FIRST_EDITION_RE = re.compile(r"\b(1st|first)\s*(print|ptg|edition)", re.I)
+MAX_DETAIL_LOOKUPS = 10   # full-listing checks per run (each is one extra eBay call)
+
+
+def printing_from_details(data):
+    """True if the listing's item specifics or description say first print and nothing
+    says later print; False otherwise (mixed or unstated counts as not first)."""
+    aspects = " ".join(f"{a.get('name', '')}: {a.get('value', '')}" for a in data.get("localizedAspects") or [])
+    desc = re.sub(r"<[^>]+>", " ", data.get("description") or "")
+    text = " ".join([aspects, data.get("shortDescription") or "", desc])
+    return bool(FIRST_EDITION_RE.search(text)) and not LATER_PRINT_RE.search(text)
+
+
+def evaluate_lots(items, comps, cfg, seen, details=None, now=None):
+    """details(item_id) -> item JSON, used to check printing for lots whose title doesn't say.
+    Returns (deals, skipped). Each deal has kind "deal" or "check1" (safe even as reprints,
+    big upside if the #1 is a first print)."""
     deals, skipped = [], {}
+    lookups = 0
+    stamp = (now or datetime.now(timezone.utc)).isoformat()
     for item in items:
         item_id = item.get("itemId")
-        issues, reason = match_lot(item.get("title", ""))
+        title = item.get("title", "")
+        issues, reason = match_lot(title)
         if not issues:
             key = reason.split(" '")[0]
             skipped[key] = skipped.get(key, 0) + 1
+            continue
+        if item_id in seen:
             continue
         price, ship, ship_known, auction = listing_total(item)
         if price is None:
             continue
         if not ship_known:
             ship = LOT_SHIP_GUESS
-        first_print = bool(FIRST_PRINT_RE.search(item.get("title", "")))
-        value, parts, guessed = lot_value(issues, comps, first_print)
         total = price + ship
-        if total > cfg["lot_ratio"] * value or value - total < cfg["lot_min_savings"]:
-            continue
-        if item_id in seen:
-            continue
-        deals.append({"item": item, "issues": issues, "parts": parts, "guessed": guessed, "value": value,
-                      "price": price, "ship": ship, "ship_known": ship_known, "total": total,
-                      "auction": auction, "first_print": first_print})
+        fp_value, fp_parts, fp_guessed = lot_value(issues, comps, True)
+        lp_value, lp_parts, lp_guessed = lot_value(issues, comps, False)
+        fp_deal = total <= cfg["lot_ratio"] * fp_value and fp_value - total >= cfg["lot_min_savings"]
+
+        first_print, source = bool(FIRST_PRINT_RE.search(title)), "title"
+        if not first_print and fp_deal and details:
+            cache = seen.get(f"chk|{item_id}")
+            if cache is not None:
+                first_print = cache.get("fp", False)
+            elif lookups < MAX_DETAIL_LOOKUPS:
+                lookups += 1
+                try:
+                    first_print = printing_from_details(details(item_id))
+                    seen[f"chk|{item_id}"] = {"at": stamp, "fp": first_print}
+                except requests.RequestException as e:
+                    print("Listing check failed:", e, file=sys.stderr)
+            source = "listing"
+
+        base = {"item": item, "issues": issues, "price": price, "ship": ship, "ship_known": ship_known,
+                "total": total, "auction": auction, "first_print": first_print, "source": source,
+                "fp_value": fp_value, "lp_value": lp_value}
+        if first_print and fp_deal:
+            deals.append(dict(base, kind="deal", value=fp_value, parts=fp_parts, guessed=fp_guessed))
+        elif (not first_print and total <= cfg["lot_ratio"] * lp_value
+              and lp_value - total >= cfg["lot_min_savings"]):
+            deals.append(dict(base, kind="deal", value=lp_value, parts=lp_parts, guessed=lp_guessed))
+        elif (not first_print and 1 in issues and total <= lp_value
+              and fp_value - total >= cfg["lot_min_savings"]):
+            deals.append(dict(base, kind="check1", value=lp_value, parts=fp_parts, guessed=lp_guessed))
+    if lookups:
+        print(f"Lot listing checks: {lookups}")
     return deals, skipped
+
+
+def lot_auction_line(item, max_bid):
+    end = item.get("itemEndDate", "")
+    try:
+        end = datetime.fromisoformat(end.replace("Z", "+00:00")).astimezone(ZoneInfo(LOCAL_TZ)).strftime("%a %-I:%M %p %Z")
+    except ValueError:
+        end += " UTC"
+    return f"{item.get('bidCount', 0)} bids, ends {end}. MAX BID ${max_bid}."
 
 
 def send_lot_alert(deal, cfg, dry_run):
     item = deal["item"]
-    pct = round(100 * deal["total"] / deal["value"])
     n = len(deal["issues"])
     kind = "AUCTION" if deal["auction"] else "BUY IT NOW"
-    title = f"LOT {kind}: {n} Absolute Batman books at {pct}% of value"
     ship_txt = f"+ ${deal['ship']:.2f} ship" if deal["ship_known"] else f"+ ~${deal['ship']:.0f} ship (estimated)"
-    top = sorted(deal["parts"], key=lambda p: -p[1])[:4]
-    singles_net = deal["value"] * (1 - EBAY_FEE_RATE) - EBAY_ORDER_FEE * n
-    lines = [
-        item.get("title", ""),
-        f"Issues: {compact_ranges(deal['issues'])}",
-        f"${deal['price']:.2f} {ship_txt} = ${deal['total']:.2f}",
-        f"Singles value ${deal['value']:.0f}; best books: " + ", ".join(f"#{i} ${v:.0f}" for i, v in top),
-        f"Sell as singles: about ${singles_net - deal['total']:.0f} profit after ~13% fees, buyers pay shipping.",
-    ]
-    if deal["first_print"]:
-        lines.append("Title says 1st prints, so books are valued as first prints. Confirm in the photos.")
+    price_line = f"${deal['price']:.2f} {ship_txt} = ${deal['total']:.2f}"
+    if deal["kind"] == "check1":
+        title = f"LOT CHECK THE #1 ({kind}): {n} Absolute Batman books"
+        lines = [
+            item.get("title", ""),
+            f"Issues: {compact_ranges(deal['issues'])}",
+            price_line,
+            f"Safe even if they're all reprints: later-print value about ${deal['lp_value']:.0f}.",
+            f"If the #1 is a 1st print, the lot is worth about ${deal['fp_value']:.0f} as singles.",
+            "Check the #1 in the photos for 1st print markers before you buy.",
+        ]
+        max_bid = int(deal["lp_value"] - deal["ship"])
+        priority, tags = "default", "mag,package"
     else:
-        lines.append("Printing not stated, so books are valued as later prints.")
-    if deal["guessed"]:
-        lines.append(f"{deal['guessed']} issue(s) counted at ${LOT_FALLBACK_VALUE:.0f} each (no price in the sheet yet).")
-    lines.append("Check photos: condition, printings and that every issue is really there.")
-    if deal["auction"]:
+        pct = round(100 * deal["total"] / deal["value"])
+        title = f"LOT {kind}: {n} Absolute Batman books at {pct}% of value"
+        top = sorted(deal["parts"], key=lambda p: -p[1])[:4]
+        singles_net = deal["value"] * (1 - EBAY_FEE_RATE) - EBAY_ORDER_FEE * n
+        lines = [
+            item.get("title", ""),
+            f"Issues: {compact_ranges(deal['issues'])}",
+            price_line,
+            f"Singles value ${deal['value']:.0f}; best books: " + ", ".join(f"#{i} ${v:.0f}" for i, v in top),
+            f"Sell as singles: about ${singles_net - deal['total']:.0f} profit after ~13% fees, buyers pay shipping.",
+        ]
+        if deal["first_print"]:
+            where = "title" if deal["source"] == "title" else "full listing"
+            lines.append(f"The {where} says 1st prints, so books are valued as first prints. Confirm in the photos.")
+        else:
+            lines.append("Printing not stated, so books are valued as later prints.")
+        if deal["guessed"]:
+            lines.append(f"{deal['guessed']} issue(s) counted at ${LOT_FALLBACK_VALUE:.0f} each (no price in the sheet yet).")
+        lines.append("Check photos: condition, printings and that every issue is really there.")
         max_bid = int(cfg["lot_ratio"] * deal["value"] - deal["ship"])
-        end = item.get("itemEndDate", "")
-        try:
-            end = datetime.fromisoformat(end.replace("Z", "+00:00")).astimezone(ZoneInfo(LOCAL_TZ)).strftime("%a %-I:%M %p %Z")
-        except ValueError:
-            end += " UTC"
-        lines.insert(3, f"{item.get('bidCount', 0)} bids, ends {end}. MAX BID ${max_bid}.")
+        priority, tags = "high", "package,moneybag"
+    if deal["auction"]:
+        lines.insert(3, lot_auction_line(item, max_bid))
     body = "\n".join(lines)
     if dry_run:
         print(f"\n[LOT ALERT] {title}\n{body}\n{item.get('itemWebUrl')}")
@@ -432,7 +496,7 @@ def send_lot_alert(deal, cfg, dry_run):
         f"https://ntfy.sh/{os.environ['NTFY_TOPIC']}",
         data=body.encode("utf-8"),
         headers={"Title": ascii_only(title), "Click": item.get("itemWebUrl", ""),
-                 "Tags": "package,moneybag", "Priority": "high"},
+                 "Tags": tags, "Priority": priority},
         timeout=30,
     ).raise_for_status()
 
@@ -478,6 +542,17 @@ def ebay_search(token, filters, sort, pages=2, q="absolute batman"):
         if len(batch) < 200:
             break
     return items
+
+
+EBAY_ITEM_URL = "https://api.ebay.com/buy/browse/v1/item/"
+
+
+def ebay_item(token, item_id):
+    from urllib.parse import quote
+    resp = requests.get(EBAY_ITEM_URL + quote(item_id, safe=""), timeout=30,
+                        headers={"Authorization": f"Bearer {token}", "X-EBAY-C-MARKETPLACE-ID": "EBAY_US"})
+    resp.raise_for_status()
+    return resp.json()
 
 
 def listing_total(item):
@@ -718,9 +793,10 @@ def main():
     print(f"Auction reminders: {len(reminders)}")
 
     lot_by_id = {i["itemId"]: i for i in bin_items + auction_items + lot_items if i.get("itemId")}
-    lot_deals, lot_skipped = evaluate_lots(lot_by_id.values(), comps, cfg, seen)
+    lot_deals, lot_skipped = evaluate_lots(lot_by_id.values(), comps, cfg, seen,
+                                           details=lambda i: ebay_item(token, i), now=now)
     print(f"Lots checked: {len(lot_items)}; lot deals: {len(lot_deals)}")
-    for deal in sorted(lot_deals, key=lambda d: d["total"] / d["value"]):
+    for deal in sorted(lot_deals, key=lambda d: d["total"] / max(d["value"], 1)):
         try:
             send_lot_alert(deal, cfg, dry_run)
             seen[deal["item"]["itemId"]] = {"at": now.isoformat(), "total": round(deal["total"], 2),
