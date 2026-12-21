@@ -44,7 +44,21 @@ GLOBAL_EXCLUDE = [
     r"tpb", r"trade paperback", r"hardcover", r"hc", r"omnibus", r"deluxe", r"annual",
     r"special", r"preview", r"replica", r"funko", r"figure", r"shirt", r"pgx",
     r"#\s*\d+\s*-\s*#?\s*\d+", r"\d+\s*-\s*\d+\s*(set|run|lot)",
+    # other Absolute titles and spin-offs
+    r"beyond", r"ark\s*-?\s*m", r"arkham", r"absolute power", r"catwoman", r"green arrow",
+    r"superman", r"wonder woman", r"flash", r"martian manhunter", r"green lantern", r"darkseid",
+    r"one[\s-]?shot",
+    # foreign editions
+    r"italian", r"italy", r"japanese", r"japan", r"panini", r"mexico", r"mexican", r"spanish",
+    r"espanol", r"french", r"france", r"german", r"brazil", r"portuguese", r"korean", r"uk edition",
+    r"foreign", r"international",
+    # signed copies and other graders (add your own comp rows if you want these)
+    r"signed", r"signature", r"autograph(ed)?", r"coa", r"ss", r"psa", r"pgx", r"egs",
 ]
+
+# Any mention of a printing other than the first means a later print.
+PRINTING_RE = re.compile(r"print|ptg", re.I)
+FIRST_PRINT_RE = re.compile(r"(1st|first)\s*(print|ptg)", re.I)
 
 # Words that mean "not the plain Cover A". Rows whose Cover is "Cover A" reject these.
 VARIANT_WORDS = [
@@ -116,7 +130,7 @@ def load_comps():
 # ---------------------------------------------------------------- title parsing
 
 ISSUE_RE = re.compile(
-    r"absolute\s+batman\s*(?:\(\s*20\d\d\s*\)\s*)?(?:vol\.?\s*\d+\s*)?(?:issue\s*)?#?\s*(\d{1,3})"
+    r"absolute\s+batman\s*(?:[-–:]\s*)?(?:\(?\s*20\d\d\s*\)?\s*)?(?:vol\.?\s*\d+\s*)?(?:issue\s*)?#?\s*(\d{1,3})"
     r"(?!\s*[:/\-]\s*\d)(?![\d.])",
     re.I,
 )
@@ -125,10 +139,7 @@ HASH_RE = re.compile(r"#\s*(\d{1,3})(?![\d:])")
 
 def parse_issue(title):
     m = ISSUE_RE.search(title)
-    if m:
-        return int(m.group(1))
-    nums = {int(n) for n in HASH_RE.findall(title)}
-    return nums.pop() if len(nums) == 1 else None
+    return int(m.group(1)) if m else None
 
 
 def parse_grade(title):
@@ -159,6 +170,10 @@ def match_comp(title, comps):
     for r in GLOBAL_EXCLUDE_RE:
         if r.search(title):
             return None, f"excluded word '{r.search(title).group(0)}'"
+    if PRINTING_RE.search(title) and not FIRST_PRINT_RE.search(title):
+        return None, "later printing"
+    if not re.search(r"absolute\s+batman", title, re.I):
+        return None, "not Absolute Batman"
     issue = parse_issue(title)
     if issue is None:
         return None, "no issue number"
