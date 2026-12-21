@@ -51,6 +51,9 @@ GLOBAL_EXCLUDE = [
     r"beyond", r"ark\s*-?\s*m", r"arkham", r"absolute power", r"catwoman", r"green arrow",
     r"superman", r"wonder woman", r"flash", r"martian manhunter", r"green lantern", r"darkseid",
     r"one[\s-]?shot",
+    # homage / parody covers of other books that name-drop Absolute Batman
+    r"kickstarter", r"homage", r"parody", r"trade dress", r"inspired", r"tribute", r"origins",
+    r"sinner", r"indie", r"cosplay", r"knockoff", r"bootleg", r"unofficial",
     # foreign editions
     r"italian", r"italy", r"japanese", r"japan", r"panini", r"mexico", r"mexican", r"spanish",
     r"espanol", r"french", r"france", r"german", r"brazil", r"portuguese", r"korean", r"uk edition",
