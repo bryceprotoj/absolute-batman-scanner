@@ -22,5 +22,11 @@
   "auction": true,
   "reminded": false,
   "total": 25.5
+ },
+ "v1|860253682574|0": {
+  "at": "2026-12-21T21:36:03.221494+00:00",
+  "auction": false,
+  "reminded": true,
+  "total": 47.99
  }
 }
