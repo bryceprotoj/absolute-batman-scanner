@@ -98,12 +98,19 @@ def split_terms(cell):
 
 def load_comps():
     url = os.environ.get("COMPS_CSV_URL", "").strip()
+    text = None
     if url:
-        resp = requests.get(url, timeout=30)
-        resp.raise_for_status()
-        text = resp.content.decode("utf-8-sig")
-        source = "Google Sheet"
-    else:
+        try:
+            resp = requests.get(url, timeout=30)
+            resp.raise_for_status()
+            text = resp.content.decode("utf-8-sig")
+            if "Market value" not in text.splitlines()[0]:
+                raise ValueError("sheet is not a comp CSV")
+            source = "Google Sheet"
+        except (requests.RequestException, ValueError, IndexError) as e:
+            print("Could not read Google Sheet, using comps.csv instead:", e, file=sys.stderr)
+            text = None
+    if text is None:
         with open(LOCAL_COMPS, encoding="utf-8-sig") as f:
             text = f.read()
         source = "comps.csv"
@@ -134,6 +141,16 @@ ISSUE_RE = re.compile(
     r"(?!\s*[:/\-]\s*\d)(?![\d.])",
     re.I,
 )
+# Common misspellings and shorthand, rewritten to "absolute batman" before matching.
+MISSPELL_RE = re.compile(
+    r"\b(?:absolute|absolut|absoulte|absolte|absolue|abslute|abs\.?)\s*bat\s*-?\s*m[ae]n\b", re.I
+)
+
+
+def normalize_title(title):
+    return MISSPELL_RE.sub("absolute batman", title)
+
+
 HASH_RE = re.compile(r"#\s*(\d{1,3})(?![\d:])")
 
 
@@ -167,6 +184,7 @@ def term_present(term, title):
 
 def match_comp(title, comps):
     """Find the comp row for a listing title, or (None, reason)."""
+    title = normalize_title(title)
     for r in GLOBAL_EXCLUDE_RE:
         if r.search(title):
             return None, f"excluded word '{r.search(title).group(0)}'"
@@ -213,12 +231,15 @@ def ebay_token():
     return resp.json()["access_token"]
 
 
-def ebay_search(token, filters, sort, pages=2):
+MISSPELL_QUERY = "(absolut,abs,absoulte,absolte,abslute) batman"
+
+
+def ebay_search(token, filters, sort, pages=2, q="absolute batman"):
     headers = {"Authorization": f"Bearer {token}", "X-EBAY-C-MARKETPLACE-ID": "EBAY_US"}
     items = []
     for page in range(pages):
         params = {
-            "q": "absolute batman",
+            "q": q,
             "category_ids": COMICS_CATEGORY,
             "filter": ",".join(filters),
             "sort": sort,
@@ -352,6 +373,12 @@ def main():
     bin_items = ebay_search(token, common + ["buyingOptions:{FIXED_PRICE|BEST_OFFER}"], "newlyListed")
     auction_items = ebay_search(
         token, common + ["buyingOptions:{AUCTION}", f"itemEndDate:[{iso(now)}..{iso(end)}]"], "endingSoonest"
+    )
+    bin_items += ebay_search(token, common + ["buyingOptions:{FIXED_PRICE|BEST_OFFER}"], "newlyListed",
+                             pages=1, q=MISSPELL_QUERY)
+    auction_items += ebay_search(
+        token, common + ["buyingOptions:{AUCTION}", f"itemEndDate:[{iso(now)}..{iso(end)}]"], "endingSoonest",
+        pages=1, q=MISSPELL_QUERY,
     )
     print(f"Fetched {len(bin_items)} Buy It Now and {len(auction_items)} auctions ending within {cfg['auction_hours']:g}h")
 
