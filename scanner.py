@@ -240,12 +240,34 @@ LOT_SKIP = [
     r"signed", r"signature", r"autograph(ed)?", r"damaged", r"poor", r"reader", r"coverless",
     # single-issue cover sets and preorders ("#27 Cover A-E 5 Book Set PRESALE")
     r"exclusives", r"covers", r"cover\s*[a-z]\s*-\s*[a-z]", r"open order", r"pre-?orders?", r"pre-?sale",
-    r"foc", r"mastrazzo", r"ratios", r"incentives", r"two worlds",
+    r"foc", r"mastrazzo", r"ratios", r"incentives", r"two worlds", r"fcbd", r"free comic", r"all[\s-]in",
+    r"marvel", r"universe",
 ]
 LOT_SKIP_RE = [word_re(p) for p in LOT_SKIP]
 LOT_FALLBACK_VALUE = 5.0  # raw issue with no comp row yet (newer issues)
 LOT_SHIP_GUESS = 10.0     # when a lot listing doesn't show shipping
 MAX_ISSUE = 40
+
+
+# Words that can sit between issue numbers in a lot title. Any other word after the
+# numbers start usually means another comic ("#1 #3 Uncanny Valley #6"), so reading stops.
+LOT_FILLER = set("""
+lot lots run runs set sets bundle complete comic comics book books issue issues of and plus nm vf vg fn
+near mint dc st nd rd th first print prints printing printings cover cvr covers a all the to thru through
+missing minus except without no new unread bagged boarded bag board snyder dragotta key keys hot
+sealed with w total extras nice great condition raw copies copy each high grade only plus
+""".split())
+
+
+def cut_other_titles(tail):
+    seen_number = False
+    for m in re.finditer(r"[A-Za-z]+|\d+", tail):
+        tok = m.group(0)
+        if tok.isdigit():
+            seen_number = True
+        elif seen_number and len(tok) > 1 and tok.lower() not in LOT_FILLER:
+            return tail[:m.start()]
+    return tail
 
 
 def parse_lot_issues(title):
@@ -258,6 +280,7 @@ def parse_lot_issues(title):
     other = re.search(r"\bbatman\b", tail, re.I)                          # a second title
     if other:
         tail = tail[:other.start()]
+    tail = cut_other_titles(tail)
     tail = re.sub(r"\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b", " ", tail)            # dates like 1/27
     tail = re.sub(r"\b\d+\s*(?:st|nd|rd|th)\b", " ", tail, flags=re.I)     # 1st print, 2nd
     tail = re.sub(r"\(?\b20\d\d\b\)?", " ", tail)                       # years
@@ -288,7 +311,7 @@ def parse_lot_issues(title):
     issues = sorted(issues - removed)
     # Drop a stray number far from every other issue ("#20-25 ... #1"), since one
     # mis-read #1 would make the whole lot look like a steal.
-    if len(issues) >= 4:
+    if len(issues) >= 3:
         issues = [n for n in issues if min(abs(n - o) for o in issues if o != n) <= 3]
     return issues
 
