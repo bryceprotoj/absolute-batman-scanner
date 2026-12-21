@@ -42,7 +42,8 @@ GLOBAL_EXCLUDE = [
     r"reprints?", r"facsimile", r"lots?", r"sets?", r"run", r"bundle", r"collection",
     r"you pick", r"u pick", r"pick", r"choose", r"noir", r"2nd", r"3rd", r"4th", r"5th",
     r"second print(ing)?", r"third print(ing)?", r"digital", r"poster", r"art print",
-    r"tpb", r"trade paperback", r"hardcover", r"hc", r"omnibus", r"deluxe", r"annual",
+    r"tpb", r"tp", r"trade paperback", r"paperback", r"softcover", r"sc", r"graphic novel", r"gn",
+    r"collected", r"hardcover", r"hc", r"omnibus", r"deluxe", r"annual",
     r"special", r"preview", r"replica", r"funko", r"figure", r"shirt", r"pgx",
     r"#\s*\d+\s*-\s*#?\s*\d+", r"\d+\s*-\s*\d+\s*(set|run|lot)",
     # other Absolute titles and spin-offs
