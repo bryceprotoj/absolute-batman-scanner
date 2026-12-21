@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "*/5 * * * *"    # every 5 minutes (GitHub may run it a few minutes late)
   workflow_dispatch:          # lets you press "Run workflow" by hand
+    inputs:
+      fresh_batch:
+        description: "Start a fresh batch (sends a timestamped marker, then re-alerts every current deal)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write             # needed to save seen.json so you don't get repeat alerts
@@ -24,6 +29,17 @@ jobs:
           python-version: "3.12"
 
       - run: pip install -r requirements.txt
+
+      - name: Start fresh batch
+        if: ${{ inputs.fresh_batch }}
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          echo '{}' > seen.json
+          NOW=$(TZ=America/Chicago date '+%-I:%M %p %Z')
+          curl -sf -H "Title: NEW BATCH - $NOW" -H "Tags: new" \
+            -d "Fresh scan with the fixed filters starts here. Alerts after this message are current; anything before it is old." \
+            "https://ntfy.sh/$NTFY_TOPIC"
 
       - name: Scan
         env:
