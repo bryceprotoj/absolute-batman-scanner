@@ -206,7 +206,8 @@ def match_comp(title, comps):
     grade = parse_grade(title)
     if grade is None:
         return None, "graded but grade unclear"
-    candidates = [c for c in comps if c["issue"] == issue and c["grade"] == grade]
+    candidates = [c for c in comps if c["issue"] == issue and c["grade"] == grade
+                  and c["cover"].lower() != "later print"]
     if not candidates:
         return None, f"no comp for #{issue} {grade}"
     # Specific variant rows first, then Cover A.
@@ -244,7 +245,7 @@ LOT_SKIP = [
     r"marvel", r"universe",
 ]
 LOT_SKIP_RE = [word_re(p) for p in LOT_SKIP]
-LOT_FALLBACK_VALUE = 5.0  # raw issue with no comp row yet (newer issues)
+LOT_FALLBACK_VALUE = 5.0  # issue with no matching price row in the sheet
 LOT_SHIP_GUESS = 10.0     # when a lot listing doesn't show shipping
 MAX_ISSUE = 40
 
@@ -316,9 +317,15 @@ def parse_lot_issues(title):
     return issues
 
 
-def lot_value(issues, comps):
-    """Combined raw Cover A value of the issues, and the per-issue breakdown."""
-    raw = {c["issue"]: c["value"] for c in comps if c["grade"] == "raw" and c["cover"].lower() == "cover a"
+def lot_value(issues, comps, first_print):
+    """Combined raw value of the issues and the per-issue breakdown.
+
+    Lot titles rarely say which printing the books are, and later prints (above all
+    of #1) sell for a fraction of a first print. So full first-print (Cover A) values
+    are used only when the title says "1st print"; otherwise each book is valued from
+    the sheet's "Later print" rows, or LOT_FALLBACK_VALUE when there's no such row."""
+    cover = "cover a" if first_print else "later print"
+    raw = {c["issue"]: c["value"] for c in comps if c["grade"] == "raw" and c["cover"].lower() == cover
            and not c["include"]}
     parts, guessed = [], 0
     for n in issues:
@@ -373,7 +380,8 @@ def evaluate_lots(items, comps, cfg, seen):
             continue
         if not ship_known:
             ship = LOT_SHIP_GUESS
-        value, parts, guessed = lot_value(issues, comps)
+        first_print = bool(FIRST_PRINT_RE.search(item.get("title", "")))
+        value, parts, guessed = lot_value(issues, comps, first_print)
         total = price + ship
         if total > cfg["lot_ratio"] * value or value - total < cfg["lot_min_savings"]:
             continue
@@ -381,7 +389,7 @@ def evaluate_lots(items, comps, cfg, seen):
             continue
         deals.append({"item": item, "issues": issues, "parts": parts, "guessed": guessed, "value": value,
                       "price": price, "ship": ship, "ship_known": ship_known, "total": total,
-                      "auction": auction})
+                      "auction": auction, "first_print": first_print})
     return deals, skipped
 
 
@@ -398,11 +406,15 @@ def send_lot_alert(deal, cfg, dry_run):
         item.get("title", ""),
         f"Issues: {compact_ranges(deal['issues'])}",
         f"${deal['price']:.2f} {ship_txt} = ${deal['total']:.2f}",
-        f"Raw singles value ${deal['value']:.0f}; best books: " + ", ".join(f"#{i} ${v:.0f}" for i, v in top),
+        f"Singles value ${deal['value']:.0f}; best books: " + ", ".join(f"#{i} ${v:.0f}" for i, v in top),
         f"Sell as singles: about ${singles_net - deal['total']:.0f} profit after ~13% fees, buyers pay shipping.",
     ]
+    if deal["first_print"]:
+        lines.append("Title says 1st prints, so books are valued as first prints. Confirm in the photos.")
+    else:
+        lines.append("Printing not stated, so books are valued as later prints.")
     if deal["guessed"]:
-        lines.append(f"{deal['guessed']} newer issue(s) counted at ${LOT_FALLBACK_VALUE:.0f} each (no comp yet).")
+        lines.append(f"{deal['guessed']} issue(s) counted at ${LOT_FALLBACK_VALUE:.0f} each (no price in the sheet yet).")
     lines.append("Check photos: condition, printings and that every issue is really there.")
     if deal["auction"]:
         max_bid = int(cfg["lot_ratio"] * deal["value"] - deal["ship"])
