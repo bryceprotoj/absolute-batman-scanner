@@ -304,7 +304,16 @@ def minutes_left(item, now):
 # For the profit estimate on auction alerts (rough figures, change to match your selling).
 EBAY_FEE_RATE = 0.1325      # eBay final value fee for comics
 EBAY_ORDER_FEE = 0.40       # per-order fee
-SELL_SHIP = {"raw": 5.0, "graded": 10.0}  # what it costs you to ship it to your buyer
+# Shipping to assume when a listing doesn't show its cost (calculated shipping).
+ASSUMED_SHIP = {"raw": 8.0, "graded": 15.0}
+# Your buyer pays shipping when you resell, so nothing is taken out for it here.
+
+
+def apply_ship_estimate(comp, ship, ship_known):
+    """Return (ship, estimated) using the assumed cost when the listing has none."""
+    if ship_known:
+        return ship, False
+    return ASSUMED_SHIP["raw" if comp["grade"] == "raw" else "graded"], True
 
 
 def bid_advice(deal):
@@ -312,17 +321,15 @@ def bid_advice(deal):
     estimated profit if you win at that bid and resell at market value."""
     comp = deal["comp"]
     ratio = float(os.environ.get("DEAL_RATIO") or 0.5)
-    ceiling = ratio * comp["value"] - (deal["ship"] if deal["ship_known"] else 0)
+    ceiling = ratio * comp["value"] - deal["ship"]
     max_bid = int(ceiling)  # round down to whole dollars
     if max_bid <= deal["price"]:
         return f"Already past the 50% max bid (${max_bid}). Skip unless you want it."
-    sell_ship = SELL_SHIP["raw" if comp["grade"] == "raw" else "graded"]
-    cost = max_bid + (deal["ship"] if deal["ship_known"] else 0)
-    profit = comp["value"] * (1 - EBAY_FEE_RATE) - EBAY_ORDER_FEE - sell_ship - cost
-    ship_note = "" if deal["ship_known"] else " + their shipping"
-    profit_note = "after eBay fees and shipping" if deal["ship_known"] else "after eBay fees, before their shipping"
+    cost = max_bid + deal["ship"]
+    profit = comp["value"] * (1 - EBAY_FEE_RATE) - EBAY_ORDER_FEE - cost
+    ship_note = f" (assumes ${deal['ship']:.0f} shipping)" if deal.get("ship_estimated") else ""
     return (f"MAX BID ${max_bid}{ship_note}. "
-            f"Win at that and resell at market: about ${profit:.0f} profit {profit_note}.")
+            f"Win at that and resell at market: about ${profit:.0f} profit after eBay fees (buyer pays your shipping).")
 
 
 def send_alert(deal, dry_run, reminder=False):
@@ -341,7 +348,7 @@ def send_alert(deal, dry_run, reminder=False):
     else:
         title = f"AUCTION: {book} at {pct}% of market"
         priority, tags = "default", "bat"
-    ship_txt = f"+ ${deal['ship']:.2f} ship" if deal["ship_known"] else "+ shipping (calculated)"
+    ship_txt = f"+ ~${deal['ship']:.2f} ship (estimated)" if deal.get("ship_estimated") else f"+ ${deal['ship']:.2f} ship"
     lines = [
         item.get("title", ""),
         f"${deal['price']:.2f} {ship_txt} = ${deal['total']:.2f}",
@@ -390,6 +397,7 @@ def evaluate(items, comps, cfg, seen):
         price, ship, ship_known, auction = listing_total(item)
         if price is None:
             continue
+        ship, ship_est = apply_ship_estimate(comp, ship, ship_known)
         total = price + ship
         if cfg["max_price"] and total > cfg["max_price"]:
             continue
@@ -397,8 +405,8 @@ def evaluate(items, comps, cfg, seen):
             continue
         if item_id in seen:
             continue
-        deals.append({"item": item, "comp": comp, "price": price, "ship": ship,
-                      "ship_known": ship_known, "total": total, "auction": auction})
+        deals.append({"item": item, "comp": comp, "price": price, "ship": ship, "ship_known": ship_known,
+                      "ship_estimated": ship_est, "total": total, "auction": auction})
     return deals, skipped
 
 
@@ -419,12 +427,13 @@ def auction_reminders(items, comps, cfg, seen, now):
         comp, _ = match_comp(item.get("title", ""), comps)
         if not comp:
             continue
+        ship, ship_est = apply_ship_estimate(comp, ship, ship_known)
         total = price + ship
         if total > cfg["ratio"] * comp["value"] or comp["value"] - total < cfg["min_savings"]:
             print(f"No reminder for {item.get('itemId')}: price rose to ${total:.2f}")
             continue
         due.append({"item": item, "comp": comp, "price": price, "ship": ship, "ship_known": ship_known,
-                    "total": total, "auction": True, "minutes_left": left})
+                    "ship_estimated": ship_est, "total": total, "auction": True, "minutes_left": left})
     return due
 
 
