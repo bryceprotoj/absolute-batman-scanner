@@ -238,6 +238,9 @@ LOT_SKIP = [
     r"flash", r"martian manhunter", r"green lantern", r"darkseid", r"absolute power",
     r"kickstarter", r"homage", r"parody", r"foreign", r"italian", r"spanish", r"japanese", r"panini",
     r"signed", r"signature", r"autograph(ed)?", r"damaged", r"poor", r"reader", r"coverless",
+    # single-issue cover sets and preorders ("#27 Cover A-E 5 Book Set PRESALE")
+    r"exclusives", r"covers", r"cover\s*[a-z]\s*-\s*[a-z]", r"open order", r"pre-?orders?", r"pre-?sale",
+    r"foc", r"mastrazzo", r"ratios", r"incentives", r"two worlds",
 ]
 LOT_SKIP_RE = [word_re(p) for p in LOT_SKIP]
 LOT_FALLBACK_VALUE = 5.0  # raw issue with no comp row yet (newer issues)
@@ -252,11 +255,16 @@ def parse_lot_issues(title):
     if not m:
         return []
     tail = t[m.end():]
+    other = re.search(r"\bbatman\b", tail, re.I)                          # a second title
+    if other:
+        tail = tail[:other.start()]
+    tail = re.sub(r"\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b", " ", tail)            # dates like 1/27
+    tail = re.sub(r"\b\d+\s*(?:st|nd|rd|th)\b", " ", tail, flags=re.I)     # 1st print, 2nd
     tail = re.sub(r"\(?\b20\d\d\b\)?", " ", tail)                       # years
     tail = re.sub(r"\bvol(ume)?\.?\s*\d+", " ", tail, flags=re.I)           # volume
     tail = re.sub(r"\$\s*\d+(\.\d+)?", " ", tail)                           # prices
     tail = re.sub(r"\b(?:lot|set|run|bundle)\s+of\s+\d+", " ", tail, flags=re.I)  # "lot of 10"
-    tail = re.sub(r"\b\d+\s*(?:comics?|books?|issues?|pcs|pieces|count|ct)\b", " ", tail, flags=re.I)
+    tail = re.sub(r"\b\d+[\s-]*(?:comics?|books?|issues?|pcs|pieces|count|ct)\b", " ", tail, flags=re.I)
     tail = re.sub(r"\(\s*\d+\s*\)", " ", tail)                              # "(10)"
     tail = re.sub(r"\b\d+\s*x\b|\bx\s*\d+\b", " ", tail, flags=re.I)        # "x10"
     removed = set()
@@ -277,7 +285,12 @@ def parse_lot_issues(title):
     for n in re.findall(r"(?<![\d.])#?\s*(\d{1,2})(?![\d.%])", tail):
         if 1 <= int(n) <= MAX_ISSUE:
             issues.add(int(n))
-    return sorted(issues - removed)
+    issues = sorted(issues - removed)
+    # Drop a stray number far from every other issue ("#20-25 ... #1"), since one
+    # mis-read #1 would make the whole lot look like a steal.
+    if len(issues) >= 4:
+        issues = [n for n in issues if min(abs(n - o) for o in issues if o != n) <= 3]
+    return issues
 
 
 def lot_value(issues, comps):
