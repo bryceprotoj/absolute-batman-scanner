@@ -15,6 +15,8 @@ Settings come from environment variables (GitHub secrets / workflow env):
   AUCTION_HOURS   default 6            only auctions ending within this many hours
   REMIND_MINUTES  default 25           re-alert an auction this close to its end if still a deal
   AUCTION_EVERY   default 15           minutes between auction searches (Buy It Now runs every time)
+  LOT_RATIO       default 0.5          alert on a lot when its total <= ratio * the books' combined value
+  LOT_MIN_SAVINGS default 30           and combined value - total >= this many dollars
   DRY_RUN         "1" prints alerts instead of sending them
 """
 
@@ -221,6 +223,172 @@ def match_comp(title, comps):
     return None, f"#{issue} {grade} variant not in comps"
 
 
+# ---------------------------------------------------------------- lots
+
+# Things that make a lot's contents unclear or not worth valuing as raw Cover A singles.
+LOT_SKIP = [
+    r"cgc", r"cbcs", r"pgx", r"slab(bed|s)?", r"graded",
+    r"variants?", r"virgin", r"foil", r"ratio", r"1\s*:\s*\d+", r"sketch", r"blank",
+    r"incentive", r"exclusive", r"nycc", r"sdcc",
+    r"facsimile", r"reprints?", r"digital", r"tpb", r"tp", r"trade paperback", r"paperback",
+    r"hardcover", r"hc", r"omnibus", r"deluxe", r"graphic novel",
+    r"2nd", r"3rd", r"4th", r"5th", r"6th", r"7th", r"8th", r"9th", r"10th", r"later print(ing)?s?",
+    r"you pick", r"u pick", r"pick", r"choose", r"singles",
+    r"beyond", r"ark\s*-?\s*m", r"arkham", r"catwoman", r"green arrow", r"superman", r"wonder woman",
+    r"flash", r"martian manhunter", r"green lantern", r"darkseid", r"absolute power",
+    r"kickstarter", r"homage", r"parody", r"foreign", r"italian", r"spanish", r"japanese", r"panini",
+    r"signed", r"signature", r"autograph(ed)?", r"damaged", r"poor", r"reader", r"coverless",
+]
+LOT_SKIP_RE = [word_re(p) for p in LOT_SKIP]
+LOT_FALLBACK_VALUE = 5.0  # raw issue with no comp row yet (newer issues)
+LOT_SHIP_GUESS = 10.0     # when a lot listing doesn't show shipping
+MAX_ISSUE = 40
+
+
+def parse_lot_issues(title):
+    """Return the sorted Absolute Batman issue numbers a lot title lists, or []."""
+    t = normalize_title(title)
+    m = re.search(r"absolute\s+batman", t, re.I)
+    if not m:
+        return []
+    tail = t[m.end():]
+    tail = re.sub(r"\(?\b20\d\d\b\)?", " ", tail)                       # years
+    tail = re.sub(r"\bvol(ume)?\.?\s*\d+", " ", tail, flags=re.I)           # volume
+    tail = re.sub(r"\$\s*\d+(\.\d+)?", " ", tail)                           # prices
+    tail = re.sub(r"\b(?:lot|set|run|bundle)\s+of\s+\d+", " ", tail, flags=re.I)  # "lot of 10"
+    tail = re.sub(r"\b\d+\s*(?:comics?|books?|issues?|pcs|pieces|count|ct)\b", " ", tail, flags=re.I)
+    tail = re.sub(r"\(\s*\d+\s*\)", " ", tail)                              # "(10)"
+    tail = re.sub(r"\b\d+\s*x\b|\bx\s*\d+\b", " ", tail, flags=re.I)        # "x10"
+    removed = set()
+
+    def drop(mm):
+        removed.update(int(n) for n in re.findall(r"\d{1,2}", mm.group(2)))
+        return " "
+    tail = re.sub(r"\b(missing|minus|except|without|no)\b((?:[\s,&/+#]|and|\d{1,2})*)", drop, tail, flags=re.I)
+
+    issues = set()
+
+    def add_range(mm):
+        a, b = int(mm.group(1)), int(mm.group(2))
+        if 1 <= a < b <= MAX_ISSUE:
+            issues.update(range(a, b + 1))
+        return " "
+    tail = re.sub(r"#?\s*(\d{1,2})\s*(?:-|–|—|thru|through|to)\s*#?\s*(\d{1,2})(?![\d.])", add_range, tail, flags=re.I)
+    for n in re.findall(r"(?<![\d.])#?\s*(\d{1,2})(?![\d.%])", tail):
+        if 1 <= int(n) <= MAX_ISSUE:
+            issues.add(int(n))
+    return sorted(issues - removed)
+
+
+def lot_value(issues, comps):
+    """Combined raw Cover A value of the issues, and the per-issue breakdown."""
+    raw = {c["issue"]: c["value"] for c in comps if c["grade"] == "raw" and c["cover"].lower() == "cover a"
+           and not c["include"]}
+    parts, guessed = [], 0
+    for n in issues:
+        v = raw.get(n)
+        if v is None:
+            v, guessed = LOT_FALLBACK_VALUE, guessed + 1
+        parts.append((n, v))
+    return sum(v for _, v in parts), parts, guessed
+
+
+def match_lot(title):
+    """(issues, reason) for a lot title; issues empty when it isn't a usable lot."""
+    t = normalize_title(title)
+    if not re.search(r"absolute\s+batman", t, re.I):
+        return [], "not Absolute Batman"
+    for r in LOT_SKIP_RE:
+        hit = r.search(t)
+        if hit:
+            return [], f"lot skipped '{hit.group(0)}'"
+    if PRINTING_RE.search(t) and not FIRST_PRINT_RE.search(t):
+        return [], "lot has later printings"
+    issues = parse_lot_issues(t)
+    if len(issues) < 3:
+        return [], "lot issues unclear"
+    return issues, "ok"
+
+
+def compact_ranges(nums):
+    out, start, prev = [], None, None
+    for n in nums + [None]:
+        if start is None:
+            start = prev = n
+        elif n is not None and n == prev + 1:
+            prev = n
+        else:
+            out.append(f"#{start}" if start == prev else f"#{start}-{prev}")
+            start = prev = n
+    return ", ".join(out)
+
+
+def evaluate_lots(items, comps, cfg, seen):
+    deals, skipped = [], {}
+    for item in items:
+        item_id = item.get("itemId")
+        issues, reason = match_lot(item.get("title", ""))
+        if not issues:
+            key = reason.split(" '")[0]
+            skipped[key] = skipped.get(key, 0) + 1
+            continue
+        price, ship, ship_known, auction = listing_total(item)
+        if price is None:
+            continue
+        if not ship_known:
+            ship = LOT_SHIP_GUESS
+        value, parts, guessed = lot_value(issues, comps)
+        total = price + ship
+        if total > cfg["lot_ratio"] * value or value - total < cfg["lot_min_savings"]:
+            continue
+        if item_id in seen:
+            continue
+        deals.append({"item": item, "issues": issues, "parts": parts, "guessed": guessed, "value": value,
+                      "price": price, "ship": ship, "ship_known": ship_known, "total": total,
+                      "auction": auction})
+    return deals, skipped
+
+
+def send_lot_alert(deal, cfg, dry_run):
+    item = deal["item"]
+    pct = round(100 * deal["total"] / deal["value"])
+    n = len(deal["issues"])
+    kind = "AUCTION" if deal["auction"] else "BUY IT NOW"
+    title = f"LOT {kind}: {n} Absolute Batman books at {pct}% of value"
+    ship_txt = f"+ ${deal['ship']:.2f} ship" if deal["ship_known"] else f"+ ~${deal['ship']:.0f} ship (estimated)"
+    top = sorted(deal["parts"], key=lambda p: -p[1])[:4]
+    singles_net = deal["value"] * (1 - EBAY_FEE_RATE) - EBAY_ORDER_FEE * n
+    lines = [
+        item.get("title", ""),
+        f"Issues: {compact_ranges(deal['issues'])}",
+        f"${deal['price']:.2f} {ship_txt} = ${deal['total']:.2f}",
+        f"Raw singles value ${deal['value']:.0f}; best books: " + ", ".join(f"#{i} ${v:.0f}" for i, v in top),
+        f"Sell as singles: about ${singles_net - deal['total']:.0f} profit after ~13% fees, buyers pay shipping.",
+    ]
+    if deal["guessed"]:
+        lines.append(f"{deal['guessed']} newer issue(s) counted at ${LOT_FALLBACK_VALUE:.0f} each (no comp yet).")
+    lines.append("Check photos: condition, printings and that every issue is really there.")
+    if deal["auction"]:
+        max_bid = int(cfg["lot_ratio"] * deal["value"] - deal["ship"])
+        end = item.get("itemEndDate", "")
+        try:
+            end = datetime.fromisoformat(end.replace("Z", "+00:00")).astimezone(ZoneInfo(LOCAL_TZ)).strftime("%a %-I:%M %p %Z")
+        except ValueError:
+            end += " UTC"
+        lines.insert(3, f"{item.get('bidCount', 0)} bids, ends {end}. MAX BID ${max_bid}.")
+    body = "\n".join(lines)
+    if dry_run:
+        print(f"\n[LOT ALERT] {title}\n{body}\n{item.get('itemWebUrl')}")
+        return
+    requests.post(
+        f"https://ntfy.sh/{os.environ['NTFY_TOPIC']}",
+        data=body.encode("utf-8"),
+        headers={"Title": ascii_only(title), "Click": item.get("itemWebUrl", ""),
+                 "Tags": "package,moneybag", "Priority": "high"},
+        timeout=30,
+    ).raise_for_status()
+
+
 # ---------------------------------------------------------------- eBay
 
 def ebay_token():
@@ -239,6 +407,7 @@ def ebay_token():
 
 AUCTION_MARK = "_last_auction_scan"  # stored in seen.json
 MISSPELL_QUERY = "(absolut,abs,absoulte,absolte,abslute) batman"
+LOT_QUERY = "absolute batman (lot,run,set,bundle,complete,issues)"
 
 
 def ebay_search(token, filters, sort, pages=2, q="absolute batman"):
@@ -450,6 +619,8 @@ def main():
         "auction_hours": float(os.environ.get("AUCTION_HOURS") or 6),
         "remind_minutes": float(os.environ.get("REMIND_MINUTES") or 25),
         "auction_every": float(os.environ.get("AUCTION_EVERY") or 15),
+        "lot_ratio": float(os.environ.get("LOT_RATIO") or 0.5),
+        "lot_min_savings": float(os.environ.get("LOT_MIN_SAVINGS") or 30),
     }
     dry_run = os.environ.get("DRY_RUN") == "1"
     comps = load_comps()
@@ -463,6 +634,8 @@ def main():
     bin_items = ebay_search(token, common + ["buyingOptions:{FIXED_PRICE|BEST_OFFER}"], "newlyListed")
     bin_items += ebay_search(token, common + ["buyingOptions:{FIXED_PRICE|BEST_OFFER}"], "newlyListed",
                              pages=1, q=MISSPELL_QUERY)
+    lot_items = ebay_search(token, common + ["buyingOptions:{FIXED_PRICE|BEST_OFFER}"], "newlyListed",
+                            pages=1, q=LOT_QUERY)
 
     # Auctions only every AUCTION_EVERY minutes (Buy It Now goes every run).
     last = (seen.get(AUCTION_MARK) or {}).get("at")
@@ -479,6 +652,10 @@ def main():
             token, common + ["buyingOptions:{AUCTION}", f"itemEndDate:[{iso(now)}..{iso(end)}]"], "endingSoonest",
             pages=1, q=MISSPELL_QUERY,
         )
+        lot_items += ebay_search(
+            token, common + ["buyingOptions:{AUCTION}", f"itemEndDate:[{iso(now)}..{iso(end)}]"], "endingSoonest",
+            pages=1, q=LOT_QUERY,
+        )
         seen[AUCTION_MARK] = {"at": now.isoformat()}
         print(f"Fetched {len(bin_items)} Buy It Now and {len(auction_items)} auctions ending within {cfg['auction_hours']:g}h")
     else:
@@ -491,6 +668,17 @@ def main():
 
     reminders = auction_reminders(auction_items, comps, cfg, seen, now)
     print(f"Auction reminders: {len(reminders)}")
+
+    lot_by_id = {i["itemId"]: i for i in bin_items + auction_items + lot_items if i.get("itemId")}
+    lot_deals, lot_skipped = evaluate_lots(lot_by_id.values(), comps, cfg, seen)
+    print(f"Lots checked: {len(lot_items)}; lot deals: {len(lot_deals)}")
+    for deal in sorted(lot_deals, key=lambda d: d["total"] / d["value"]):
+        try:
+            send_lot_alert(deal, cfg, dry_run)
+            seen[deal["item"]["itemId"]] = {"at": now.isoformat(), "total": round(deal["total"], 2),
+                                            "auction": deal["auction"], "reminded": True, "lot": True}
+        except requests.RequestException as e:
+            print("Lot alert failed:", e, file=sys.stderr)
 
     for deal in sorted(deals, key=lambda d: d["total"] / d["comp"]["value"]):
         try:
