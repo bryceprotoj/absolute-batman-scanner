@@ -300,6 +300,30 @@ def minutes_left(item, now):
     return (end - now).total_seconds() / 60
 
 
+# For the profit estimate on auction alerts (rough figures, change to match your selling).
+EBAY_FEE_RATE = 0.1325      # eBay final value fee for comics
+EBAY_ORDER_FEE = 0.40       # per-order fee
+SELL_SHIP = {"raw": 5.0, "graded": 10.0}  # what it costs you to ship it to your buyer
+
+
+def bid_advice(deal):
+    """Suggested max bid (keeps the all-in cost at DEAL_RATIO of market) and the
+    estimated profit if you win at that bid and resell at market value."""
+    comp = deal["comp"]
+    ratio = float(os.environ.get("DEAL_RATIO") or 0.5)
+    ceiling = ratio * comp["value"] - (deal["ship"] if deal["ship_known"] else 0)
+    max_bid = int(ceiling)  # round down to whole dollars
+    if max_bid <= deal["price"]:
+        return f"Already past the 50% max bid (${max_bid}). Skip unless you want it."
+    sell_ship = SELL_SHIP["raw" if comp["grade"] == "raw" else "graded"]
+    cost = max_bid + (deal["ship"] if deal["ship_known"] else 0)
+    profit = comp["value"] * (1 - EBAY_FEE_RATE) - EBAY_ORDER_FEE - sell_ship - cost
+    ship_note = "" if deal["ship_known"] else " + their shipping"
+    profit_note = "after eBay fees and shipping" if deal["ship_known"] else "after eBay fees, before their shipping"
+    return (f"MAX BID ${max_bid}{ship_note}. "
+            f"Win at that and resell at market: about ${profit:.0f} profit {profit_note}.")
+
+
 def send_alert(deal, dry_run, reminder=False):
     """Buy It Now = urgent. Auctions = normal heads-up, then a high-priority
     reminder shortly before the end if the price is still a deal."""
@@ -330,6 +354,7 @@ def send_alert(deal, dry_run, reminder=False):
         except ValueError:
             end += " UTC"
         lines.append(f"Current bid, {item.get('bidCount', 0)} bids, ends {end}")
+        lines.append(bid_advice(deal))
         if not reminder:
             lines.append("You'll get a reminder near the end if it's still a deal.")
     body = "\n".join(lines)
