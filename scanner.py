@@ -166,7 +166,11 @@ SERIES_SHORT = {"batman": "Ab", "wonder woman": "Abs Wonder Woman", "superman": 
                 "martian manhunter": "Abs Martian Manhunter", "catwoman": "Abs Catwoman",
                 "green arrow": "Abs Green Arrow"}
 ISSUE_TAIL = (r"\s*(?:[-–:]\s*)?(?:\(?\s*20\d\d\s*\)?\s*)?(?:vol\.?\s*\d+\s*)?(?:issue\s*)?#?\s*(\d{1,3})"
-              r"(?!\s*[:/\-]\s*\d)(?![\d.])")
+              r"([a-z]*)(?!\s*[:/\-]\s*\d)(?![\d.])")
+# Big sellers code covers as a letter after the number: "1A" is Cover A, "1L"/"1Y" are variants.
+# Raw grades below Near Mint are worth less than the raw market value, so they're skipped.
+LOW_GRADE_RE = [word_re(p) for p in [r"vf", r"fn", r"vg", r"gd", r"fr", r"very fine", r"fine", r"very good",
+                                     r"good", r"fair", r"poor", r"reader copy"]]
 ISSUE_RES = {k: re.compile(r"absolute\s+" + v + ISSUE_TAIL, re.I) for k, v in SERIES.items()}
 ISSUE_RE = ISSUE_RES["batman"]
 SERIES_START_RE = re.compile(r"absolute\s+(" + "|".join(SERIES.values()) + r")(?![a-z])", re.I)
@@ -200,7 +204,11 @@ HASH_RE = re.compile(r"#\s*(\d{1,3})(?![\d:])")
 
 def parse_issue(title, series="batman"):
     m = ISSUE_RES[series].search(title)
-    return int(m.group(1)) if m else None
+    if not m:
+        return None
+    if m.group(2) and m.group(2).lower() != "a":
+        return -1  # letter-coded variant (1L, 1Y) or "1st ..." with no issue number
+    return int(m.group(1))
 
 
 def parse_grade(title):
@@ -240,9 +248,13 @@ def match_comp(title, comps):
     issue = parse_issue(title, series)
     if issue is None:
         return None, "no issue number"
+    if issue == -1:
+        return None, "letter-coded variant"
     grade = parse_grade(title)
     if grade is None:
         return None, "graded but grade unclear"
+    if grade == "raw" and any(r.search(title) for r in LOW_GRADE_RE):
+        return None, "raw below NM"
     candidates = [c for c in comps if c["series"] == series and c["issue"] == issue
                   and c["grade"] == grade and c["cover"].lower() != "later print"]
     if not candidates:
@@ -761,14 +773,14 @@ def send_alert(deal, dry_run, reminder=False):
         if reminder:
             mins = max(1, round(deal.get("minutes_left") or 0))
             title = f"{mins} min · {book_label(comp, short=True)} · bid ${price:.0f} ⏰"
-            lines = [f"Still under your max ${max_bid}",
+            lines = [f"Market ${value:.0f} · still under your max ${max_bid}",
                      f"Win at ${max_bid} → Profit: ${profit:.0f}",
                      f"{bids} bids · ends {end_text(item)}", warn]
             actions = [{"action": "view", "label": "Bid now", "url": url, "clear": True}, skip_action(item)]
             priority = 4
         else:
             title = f"Max ${max_bid} · {book_label(comp)} \U0001F528"
-            lines = [f"Bid ${price:.0f} now · {bids} bids",
+            lines = [f"Market ${value:.0f} · bid ${price:.0f} now · {bids} bids",
                      f"Win at ${max_bid} → Profit: ${profit:.0f}",
                      f"Ends {end_text(item, with_left=True)} · {ship}", warn]
             actions = [{"action": "view", "label": "Open auction", "url": url, "clear": True},
