@@ -1,39 +1,70 @@
-Issue,Cover,Grade,Market value ($),Title must include,Title must exclude,"Source (PriceCharting, Dec 2026)",Notes
-1,Cover A,Raw,275,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-1-2024,Recent raw sales $250-$321
-1,Cover A,9.8,505,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-1-2024,Mid-Dec CGC 9.8 sales $480-$550
-2,Cover A,Raw,51.5,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-2-2024,
-2,Cover A,9.8,151,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-2-2024,
-3,Cover A,Raw,46,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-3-2024,
-3,Cover A,9.8,115,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-3-2024,
-4,Cover A,Raw,61,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-4-2025,
-4,Cover A,9.8,141,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-4-2025,
-5,Cover A,Raw,52.5,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-5-2025,
-5,Cover A,9.8,128,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-5-2025,
-6,Cover A,Raw,53.5,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-6-2025,Guide last refreshed Oct 2026
-6,Cover A,9.8,124,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-6-2025,Guide last refreshed Oct 2026
-7,Cover A,Raw,20,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-7-2025,
-8,Cover A,Raw,45,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-8-2025,
-9,Cover A,Raw,52,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-9-2025,
-9,Cover A,9.8,153,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-9-2025,Guide last refreshed Oct 2026
-10,Cover A,Raw,82,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-10-2025,
-10,Cover A,9.8,155,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-10-2025,
-11,Cover A,Raw,75,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-11-2025,
-11,Cover A,9.8,179,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-11-2025,
-12,Cover A,Raw,43,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-12-2025,
-12,Cover A,9.8,120,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-12-2025,
-1,Gerads variant,9.8,185,gerads,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-gerads-1-2024,Foil and non-foil Gerads sell close together
-1,Dragotta virgin foil,9.8,330,"virgin, foil","jock, tan, nycc, gerads, lee, mann, fernandez, jimenez, sketch, sdcc, ashcan",https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-nick-dragotta-virgin-foil-1-2024,CGC 9.8 sales mostly $313-$350
-1,Jim Lee variant,Raw,269,lee,virgin,https://www.pricecharting.com/console/comic-books-absolute-batman?sort=popularity,Check which Lee cover a listing is before buying
-13,Cover A,9.8,84,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-13-2025,PriceCharting 9.8 Dec 2026
-14,Cover A,9.8,105,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-14-2025,PriceCharting 9.8 Dec 2026
-15,Cover A,9.8,78,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-15-2025,1st Absolute Joker; PriceCharting 9.8 Dec 2026
-16,Cover A,9.8,80,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-16-2026,PriceCharting 9.8
-17,Cover A,9.8,50,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-17-2026,PriceCharting 9.8 Dec 2026
-18,Cover A,9.8,51,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-18-2026,PriceCharting 9.8 Dec 2026
-19,Cover A,9.8,60,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-19-2026,PriceCharting 9.8
-20,Cover A,9.8,60,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-20-2026,Lowered from PriceCharting $100.50 (thin sales; neighbors $50-60)
-21,Cover A,9.8,60,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-21-2026,PriceCharting 9.8
-22,Cover A,9.8,50,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-22-2026,PriceCharting 9.8 Dec 2026
-23,Cover A,9.8,53,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-23-2026,PriceCharting 9.8
-24,Cover A,9.8,60,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-24-2026,Lowered from PriceCharting $83 (thin sales)
-25,Cover A,9.8,60,,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-25-2026,Lowered from PriceCharting $70.25 (thin sales)
+Issue,Cover,Grade,Market value ($),Title must include,Title must exclude,Source URL,Notes,Series
+1,Cover A,Raw,285.58,,,https://covrprice.com/issue/absolute-batman-1-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+1,Cover A,9.8,515.1,,,https://covrprice.com/issue/absolute-batman-1-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 1702 sales, Dec 21 2026",
+2,Cover A,Raw,42.3,,,https://covrprice.com/issue/absolute-batman-2-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+2,Cover A,9.8,129.6,,,https://covrprice.com/issue/absolute-batman-2-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 216 sales, Dec 21 2026",
+3,Cover A,Raw,39.53,,,https://covrprice.com/issue/absolute-batman-3-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+3,Cover A,9.8,121.49,,,https://covrprice.com/issue/absolute-batman-3-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 205 sales, Dec 21 2026",
+4,Cover A,Raw,65.23,,,https://covrprice.com/issue/absolute-batman-4-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+4,Cover A,9.8,130.29,,,https://covrprice.com/issue/absolute-batman-4-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 168 sales, Dec 21 2026",
+5,Cover A,Raw,47.27,,,https://covrprice.com/issue/absolute-batman-5-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+5,Cover A,9.8,122.19,,,https://covrprice.com/issue/absolute-batman-5-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 126 sales, Dec 21 2026",
+6,Cover A,Raw,50.1,,,https://covrprice.com/issue/absolute-batman-6-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+6,Cover A,9.8,107.99,,,https://covrprice.com/issue/absolute-batman-6-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 162 sales, Dec 21 2026",
+7,Cover A,Raw,25.19,,,https://covrprice.com/issue/absolute-batman-7-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+7,Cover A,9.8,78.69,,,https://covrprice.com/issue/absolute-batman-7-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 150 sales, Dec 21 2026",
+8,Cover A,Raw,27.85,,,https://covrprice.com/issue/absolute-batman-8-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+8,Cover A,9.8,102.4,,,https://covrprice.com/issue/absolute-batman-8-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 146 sales, Dec 21 2026",
+9,Cover A,Raw,44.08,,,https://covrprice.com/issue/absolute-batman-9-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+9,Cover A,9.8,132.98,,,https://covrprice.com/issue/absolute-batman-9-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 183 sales, Dec 21 2026",
+10,Cover A,Raw,101.17,,,https://covrprice.com/issue/absolute-batman-10-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+10,Cover A,9.8,148.95,,,https://covrprice.com/issue/absolute-batman-10-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 135 sales, Dec 21 2026",
+11,Cover A,Raw,67.71,,,https://covrprice.com/issue/absolute-batman-11-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+11,Cover A,9.8,161.45,,,https://covrprice.com/issue/absolute-batman-11-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 121 sales, Dec 21 2026",
+12,Cover A,Raw,29.29,,,https://covrprice.com/issue/absolute-batman-12-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+12,Cover A,9.8,90.84,,,https://covrprice.com/issue/absolute-batman-12-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 116 sales, Dec 21 2026",
+13,Cover A,Raw,21.09,,,https://covrprice.com/issue/absolute-batman-13-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+13,Cover A,9.8,98.5,,,https://covrprice.com/issue/absolute-batman-13-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 213 sales, Dec 21 2026",
+14,Cover A,Raw,11.97,,,https://covrprice.com/issue/absolute-batman-14-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+14,Cover A,9.8,70.8,,,https://covrprice.com/issue/absolute-batman-14-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 167 sales, Dec 21 2026",
+15,Cover A,Raw,5.75,,,https://covrprice.com/issue/absolute-batman-15-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+15,Cover A,9.8,68.89,,,https://covrprice.com/issue/absolute-batman-15-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 479 sales, Dec 21 2026",
+16,Cover A,Raw,13.65,,,https://covrprice.com/issue/absolute-batman-16-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+16,Cover A,9.8,66.0,,,https://covrprice.com/issue/absolute-batman-16-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 100 sales, Dec 21 2026",
+17,Cover A,Raw,13.74,,,https://covrprice.com/issue/absolute-batman-17-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+17,Cover A,9.8,53.6,,,https://covrprice.com/issue/absolute-batman-17-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 107 sales, Dec 21 2026",
+18,Cover A,Raw,9.65,,,https://covrprice.com/issue/absolute-batman-18-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+18,Cover A,9.8,63.0,,,https://covrprice.com/issue/absolute-batman-18-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 76 sales, Dec 21 2026",
+19,Cover A,Raw,8.03,,,https://covrprice.com/issue/absolute-batman-19-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+19,Cover A,9.8,55.7,,,https://covrprice.com/issue/absolute-batman-19-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 87 sales, Dec 21 2026",
+20,Cover A,Raw,6.41,,,https://covrprice.com/issue/absolute-batman-20-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+20,Cover A,9.8,115.4,,,https://covrprice.com/issue/absolute-batman-20-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 112 sales, Dec 21 2026",
+21,Cover A,Raw,11.26,,,https://covrprice.com/issue/absolute-batman-21-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+21,Cover A,9.8,48.95,,,https://covrprice.com/issue/absolute-batman-21-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 83 sales, Dec 21 2026",
+22,Cover A,Raw,10.55,,,https://covrprice.com/issue/absolute-batman-22-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+22,Cover A,9.8,49.1,,,https://covrprice.com/issue/absolute-batman-22-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 52 sales, Dec 21 2026",
+23,Cover A,Raw,9.76,,,https://covrprice.com/issue/absolute-batman-23-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+23,Cover A,9.8,54.3,,,https://covrprice.com/issue/absolute-batman-23-nick-dragotta-regular/,"CovrPrice 9.8 FMV, 27 sales, Dec 21 2026",
+24,Cover A,Raw,5.38,,,https://covrprice.com/issue/absolute-batman-24-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+24,Cover A,9.8,65.0,,,https://covrprice.com/issue/absolute-batman-24-nick-dragotta-regular/,CovrPrice FMV $70 on 18 sales; trimmed to $65,
+25,Cover A,Raw,5.58,,,https://covrprice.com/issue/absolute-batman-25-nick-dragotta-regular-gatefold-triptych/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+25,Cover A,9.8,60.0,,,https://covrprice.com/issue/absolute-batman-25-nick-dragotta-regular-gatefold-triptych/,Only 1 CovrPrice 9.8 sale ($71); kept at $60,
+26,Cover A,Raw,5.29,,,https://covrprice.com/issue/absolute-batman-26-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+27,Cover A,Raw,4.74,,,https://covrprice.com/issue/absolute-batman-27-nick-dragotta-regular/,"CovrPrice raw FMV (NM + ungraded sales), Dec 21 2026",
+1,Gerads variant,9.8,185.0,gerads,,https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-gerads-1-2024,Foil and non-foil Gerads sell close together,
+1,Dragotta virgin foil,9.8,330.0,"virgin, foil","jock, tan, nycc, gerads, lee, mann, fernandez, jimenez, sketch, sdcc, ashcan",https://www.pricecharting.com/game/comic-books-absolute-batman/absolute-batman-nick-dragotta-virgin-foil-1-2024,CGC 9.8 sales mostly $313-$350,
+1,Jim Lee variant,Raw,269.0,lee,virgin,https://www.pricecharting.com/console/comic-books-absolute-batman?sort=popularity,Check which Lee cover a listing is before buying,
+1,Later print,Raw,25.0,,,https://covrprice.com/series/absolute-batman/,"CovrPrice Dec 21 2026 - for valuing lots. Later prints raw: 2nd $121, 3rd $23, 4th $38, 5th $16, 6th $50, 9th $14; $25 is a safe guess when the printing is unknown",
+2,Later print,Raw,10.0,,,https://covrprice.com/series/absolute-batman/,"CovrPrice Dec 21 2026 - for valuing lots. 2nd print $27, 3rd $10",
+3,Later print,Raw,6.0,,,https://covrprice.com/series/absolute-batman/,"CovrPrice Dec 21 2026 - for valuing lots. 2nd $6, 3rd $5",
+4,Later print,Raw,5.0,,,https://covrprice.com/series/absolute-batman/,CovrPrice Dec 21 2026 - for valuing lots. 3rd print $5,
+5,Later print,Raw,7.0,,,https://covrprice.com/series/absolute-batman/,"CovrPrice Dec 21 2026 - for valuing lots. 2nd $14, 3rd $7",
+6,Later print,Raw,6.0,,,https://covrprice.com/series/absolute-batman/,"CovrPrice Dec 21 2026 - for valuing lots. 2nd $13, 3rd $6",
+7,Later print,Raw,10.0,,,https://covrprice.com/series/absolute-batman/,"CovrPrice Dec 21 2026 - for valuing lots. 2nd $36, 3rd $10",
+8,Later print,Raw,8.0,,,https://covrprice.com/series/absolute-batman/,"CovrPrice Dec 21 2026 - for valuing lots. 2nd $10, 3rd $8",
+1,Cover A,Raw,60.99,,,https://covrprice.com/issue/absolute-wonder-woman-1-hayden-sherman-regular/,"CovrPrice raw FMV, Dec 21 2026 (1,077 sales)",wonder woman
+1,Cover A,9.8,165.64,,,https://covrprice.com/issue/absolute-wonder-woman-1-hayden-sherman-regular/,"CovrPrice 9.8 FMV, 221 sales, Dec 21 2026",wonder woman
+1,Cover A,9.8,162.3,,,https://covrprice.com/issue/absolute-superman-1-rafa-sandoval-regular/,"CovrPrice 9.8 FMV, 245 sales, Dec 21 2026",superman
+1,Cover A,9.8,101.19,,,https://covrprice.com/issue/absolute-flash-1-nick-robles-regular/,"CovrPrice 9.8 FMV, 71 sales, Dec 21 2026",flash
+1,Cover A,9.8,95.38,,,https://covrprice.com/issue/absolute-green-lantern-1-jahnoy-lindsay-regular/,"CovrPrice 9.8 FMV, 62 sales, Dec 21 2026",green lantern
+1,Cover A,9.8,126.65,,,https://covrprice.com/issue/absolute-martian-manhunter-1-javier-rodriguez-regular/,"CovrPrice 9.8 FMV, 79 sales, Dec 21 2026",martian manhunter
