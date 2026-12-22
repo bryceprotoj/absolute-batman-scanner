@@ -141,6 +141,7 @@ def load_comps():
             "value": value,
             "include": split_terms(row.get("Title must include")),
             "exclude": split_terms(row.get("Title must exclude")),
+            "source": str(row.get("Source URL") or row.get("Source (PriceCharting, Dec 2026)") or "").strip(),
         })
     print(f"Loaded {len(comps)} comp rows from {source}")
     return comps
@@ -476,70 +477,42 @@ def evaluate_lots(items, comps, cfg, seen, details=None, now=None):
     return deals, skipped
 
 
-def lot_auction_line(item, max_bid):
-    end = item.get("itemEndDate", "")
-    try:
-        end = datetime.fromisoformat(end.replace("Z", "+00:00")).astimezone(ZoneInfo(LOCAL_TZ)).strftime("%a %-I:%M %p %Z")
-    except ValueError:
-        end += " UTC"
-    return f"{item.get('bidCount', 0)} bids, ends {end}. MAX BID ${max_bid}."
-
-
 def send_lot_alert(deal, cfg, dry_run):
     item = deal["item"]
     n = len(deal["issues"])
-    kind = "AUCTION" if deal["auction"] else "BUY IT NOW"
-    ship_txt = f"+ ${deal['ship']:.2f} ship" if deal["ship_known"] else f"+ ~${deal['ship']:.0f} ship (estimated)"
-    price_line = f"${deal['price']:.2f} {ship_txt} = ${deal['total']:.2f}"
+    kind = "Auction" if deal["auction"] else "Buy It Now"
+    ranges = compact_ranges(deal["issues"]).replace("#", "").replace(", ", ",")
+    ship = ship_text(deal["ship"], deal["ship_known"])
     if deal["kind"] == "check1":
-        title = f"LOT CHECK THE #1 ({kind}): {n} Absolute Batman books"
-        lines = [
-            item.get("title", ""),
-            f"Issues: {compact_ranges(deal['issues'])}",
-            price_line,
-            f"Safe even if they're all reprints: later-print value about ${deal['lp_value']:.0f}.",
-            f"If the #1 is a 1st print, the lot is worth about ${deal['fp_value']:.0f} as singles.",
-            "Check the #1 in the photos for 1st print markers before you buy.",
-        ]
+        title = f"${deal['price']:.0f} · Ab lot #{ranges} ({n} books) \U0001F50D"
+        lines = [f"Worth ${deal['lp_value']:.0f} as later prints",
+                 f"${deal['fp_value']:.0f} if the #1 is a 1st print",
+                 f"{kind} · {ship}",
+                 "Check the #1 for 1st print"]
         max_bid = int(deal["lp_value"] - deal["ship"])
-        priority, tags = "default", "mag,package"
+        priority = 3
     else:
-        pct = round(100 * deal["total"] / deal["value"])
-        how = f"{pct}% of value" if pct <= 50 else f"${deal['value'] - deal['total']:.0f} under value"
-        title = f"LOT {kind}: {n} Absolute Batman books at {how}"
-        top = sorted(deal["parts"], key=lambda p: -p[1])[:4]
-        singles_net = deal["value"] * (1 - EBAY_FEE_RATE) - EBAY_ORDER_FEE * n
-        lines = [
-            item.get("title", ""),
-            f"Issues: {compact_ranges(deal['issues'])}",
-            price_line,
-            f"Singles value ${deal['value']:.0f}; best books: " + ", ".join(f"#{i} ${v:.0f}" for i, v in top),
-            f"Sell as singles: about ${singles_net - deal['total']:.0f} profit after ~13% fees, buyers pay shipping.",
-        ]
+        title = f"${deal['price']:.0f} · Ab lot #{ranges} ({n} books) \U0001F4E6"
+        net = deal["value"] * (1 - EBAY_FEE_RATE) - EBAY_ORDER_FEE * n - deal["total"]
         if deal["first_print"]:
-            where = "title" if deal["source"] == "title" else "full listing"
-            lines.append(f"The {where} says 1st prints, so books are valued as first prints. Confirm in the photos.")
+            where = "title" if deal["source"] == "title" else "listing"
+            lines = [f"Worth ${deal['fp_value']:.0f} as 1st prints",
+                     f"Profit: ${net:.0f} after fees",
+                     f"{kind} · {ship} · 1st prints per {where}"]
         else:
-            lines.append("Printing not stated, so books are valued as later prints.")
+            lines = [f"Worth ${deal['lp_value']:.0f} as later prints",
+                     f"${deal['fp_value']:.0f} if 1st prints",
+                     f"{kind} · {ship} · printing not stated"]
         if deal["guessed"]:
-            lines.append(f"{deal['guessed']} issue(s) counted at ${LOT_FALLBACK_VALUE:.0f} each (no price in the sheet yet).")
-        lines.append("Check photos: condition, printings and that every issue is really there.")
+            lines.append(f"{deal['guessed']} issue(s) guessed at ${LOT_FALLBACK_VALUE:.0f}")
         max_bid = int(max(cfg["lot_ratio"] * deal["value"], deal["value"] - cfg.get("profit_min", 50))
                       - deal["ship"])
-        priority, tags = "high", "package,moneybag"
+        priority = 4
     if deal["auction"]:
-        lines.insert(3, lot_auction_line(item, max_bid))
-    body = "\n".join(lines)
-    if dry_run:
-        print(f"\n[LOT ALERT] {title}\n{body}\n{item.get('itemWebUrl')}")
-        return
-    requests.post(
-        f"https://ntfy.sh/{os.environ['NTFY_TOPIC']}",
-        data=body.encode("utf-8"),
-        headers={"Title": ascii_only(title), "Click": item.get("itemWebUrl", ""),
-                 "Tags": tags, "Priority": priority},
-        timeout=30,
-    ).raise_for_status()
+        lines.insert(0, f"Max ${max_bid} · bid ${deal['price']:.0f} · {item.get('bidCount', 0)} bids · ends {end_text(item)}")
+    url = item.get("itemWebUrl", "")
+    actions = [{"action": "view", "label": "Open lot", "url": url, "clear": True}, skip_action(item)]
+    post_ntfy(title, lines, priority, url, item_image(item), actions, dry_run)
 
 
 # ---------------------------------------------------------------- eBay
@@ -674,81 +647,161 @@ def net_profit(value, cost):
     return value * (1 - EBAY_FEE_RATE) - EBAY_ORDER_FEE - cost
 
 
-def book_label(comp):
-    return f"{SERIES_SHORT.get(comp.get('series', 'batman'), 'Abs')} #{comp['issue']} {comp['grade'].upper()}"
+def book_label(comp, short=False):
+    grade = "raw" if comp["grade"] == "raw" else (comp["grade"] if short else f"CGC {comp['grade']}")
+    label = f"{SERIES_SHORT.get(comp.get('series', 'batman'), 'Abs')} #{comp['issue']} {grade}"
+    if comp["cover"].lower() != "cover a":
+        label += f" {comp['cover']}"
+    return label
+
+
+def max_bid_for(deal):
+    ratio, _, profit_min = deal_rules()
+    comp = deal["comp"]
+    return int(max(ratio * comp["value"], comp["value"] - profit_min) - deal["ship"])
 
 
 def bid_advice(deal):
-    """Suggested max bid (the higher of DEAL_RATIO of market and PROFIT_MIN under
-    market, all-in) and the estimated profit if you win at that bid."""
-    comp = deal["comp"]
-    ratio, _, profit_min = deal_rules()
-    ceiling = max(ratio * comp["value"], comp["value"] - profit_min) - deal["ship"]
-    max_bid = int(ceiling)  # round down to whole dollars
+    """One-line max bid and profit (kept for the text format and tests)."""
+    max_bid = max_bid_for(deal)
     if max_bid <= deal["price"]:
         return f"Already past the max bid (${max_bid}). Skip unless you want it."
-    cost = max_bid + deal["ship"]
-    profit = net_profit(comp["value"], cost)
-    ship_note = f" (assumes ${deal['ship']:.0f} shipping)" if deal.get("ship_estimated") else ""
-    return (f"MAX BID ${max_bid}{ship_note}. "
-            f"Win at that and resell at market: about ${profit:.0f} profit after eBay fees (buyer pays your shipping).")
+    profit = net_profit(deal["comp"]["value"], max_bid + deal["ship"])
+    return f"MAX BID ${max_bid}. Win at ${max_bid} -> Profit: ${profit:.0f} after eBay fees."
+
+
+def ship_text(ship, known, estimated=False):
+    if known and ship == 0:
+        return "free ship"
+    return f"+${ship:.0f} ship" + (" (est.)" if estimated or not known else "")
+
+
+def end_text(item, with_left=False, now=None):
+    try:
+        end = datetime.fromisoformat(item.get("itemEndDate", "").replace("Z", "+00:00"))
+    except ValueError:
+        return "soon"
+    txt = end.astimezone(ZoneInfo(LOCAL_TZ)).strftime("%-I:%M %p")
+    if with_left:
+        mins = max(0, int((end - (now or datetime.now(timezone.utc))).total_seconds() // 60))
+        txt += f" ({mins // 60}h {mins % 60}m)" if mins >= 60 else f" ({mins}m)"
+    return txt
+
+
+def item_image(item):
+    return ((item.get("image") or {}).get("imageUrl")
+            or ((item.get("thumbnailImages") or [{}])[0]).get("imageUrl") or "")
+
+
+def item_state(item):
+    loc = item.get("itemLocation") or {}
+    return loc.get("stateOrProvince") or (loc.get("country") if loc.get("country") not in (None, "US") else "")
+
+
+def seller_warning(item):
+    s = item.get("seller") or {}
+    score, pct = s.get("feedbackScore"), money(s.get("feedbackPercentage"))
+    if score is not None and int(score) < 50:
+        return f"Watch: seller has {score} feedback"
+    if pct is not None and pct < 98:
+        return f"Watch: seller {pct:g}% positive"
+    return ""
+
+
+def comps_url(comp):
+    src = comp.get("source") or ""
+    if src.startswith("http"):
+        return src
+    series = comp.get("series", "batman")
+    return f"https://covrprice.com/search/?search=absolute%20{series.replace(' ', '%20')}%20{comp['issue']}"
+
+
+def skip_action(item):
+    topic = os.environ.get("NTFY_TOPIC", "")
+    return {"action": "http", "label": "Skip", "url": f"https://ntfy.sh/{topic}-skip",
+            "method": "POST", "body": item.get("itemId", ""), "clear": True}
+
+
+def post_ntfy(title, lines, priority, click, image, actions, dry_run):
+    body = "\n".join(l for l in lines if l)
+    if dry_run:
+        print(f"\n[ALERT p{priority}] {title}\n{body}\nimage: {image}\nbuttons: "
+              + ", ".join(a["label"] for a in actions) + f"\n{click}")
+        return
+    payload = {"topic": os.environ["NTFY_TOPIC"], "title": title, "message": body,
+               "priority": priority, "click": click, "actions": actions}
+    if image:
+        payload["attach"] = image
+        payload["filename"] = "listing.jpg"
+    requests.post("https://ntfy.sh/", json=payload, timeout=30).raise_for_status()
 
 
 def send_alert(deal, dry_run, reminder=False):
     """Buy It Now = urgent. Auctions = normal heads-up, then a high-priority
-    reminder shortly before the end if the price is still a deal."""
+    reminder shortly before the end if the price is still under the max bid."""
     item, comp = deal["item"], deal["comp"]
-    pct = round(100 * deal["total"] / comp["value"])
-    under = comp["value"] - deal["total"]
-    book = book_label(comp)
-    if comp["cover"].lower() != "cover a":
-        book += f" {comp['cover']}"
-    how = f"{pct}% of market" if pct <= 50 else f"${under:.0f} under market"
+    value, total, price = comp["value"], deal["total"], deal["price"]
+    pct = round(100 * total / value)
+    ship = ship_text(deal["ship"], deal["ship_known"], deal.get("ship_estimated"))
+    url = item.get("itemWebUrl", "")
+    warn = seller_warning(item)
     if not deal["auction"]:
-        title = f"BUY IT NOW: {book} at {how}"
-        priority, tags = "urgent", "rotating_light,moneybag"
-    elif reminder:
-        mins = max(1, round(deal.get("minutes_left") or 0))
-        title = f"ENDING IN {mins} MIN: {book} still at {how}"
-        priority, tags = "high", "alarm_clock,bat"
+        state = item_state(item)
+        title = f"${price:.0f} · {book_label(comp)} \U0001F525"
+        lines = [f"Market ${value:.0f} · {pct}%",
+                 f"Profit: ${net_profit(value, total):.0f} after fees",
+                 "Buy It Now · " + ship + (f" · {state}" if state else ""), warn]
+        actions = [{"action": "view", "label": "Buy now", "url": url, "clear": True},
+                   {"action": "view", "label": "Comps", "url": comps_url(comp)}, skip_action(item)]
+        priority = 5
     else:
-        title = f"AUCTION: {book} at {how}"
-        priority, tags = "default", "bat"
-    ship_txt = f"+ ~${deal['ship']:.2f} ship (estimated)" if deal.get("ship_estimated") else f"+ ${deal['ship']:.2f} ship"
-    lines = [
-        item.get("title", ""),
-        f"${deal['price']:.2f} {ship_txt} = ${deal['total']:.2f}",
-        f"Market ${comp['value']:.2f} ({pct}%), ${under:.2f} under market",
-    ]
-    if not deal["auction"]:
-        lines.append(f"Resell at market: about ${net_profit(comp['value'], deal['total']):.0f} profit after eBay fees.")
-    if deal["auction"]:
-        end = item.get("itemEndDate", "")
+        max_bid = max_bid_for(deal)
+        profit = net_profit(value, max_bid + deal["ship"])
+        bids = item.get("bidCount", 0)
+        if reminder:
+            mins = max(1, round(deal.get("minutes_left") or 0))
+            title = f"{mins} min · {book_label(comp, short=True)} · bid ${price:.0f} ⏰"
+            lines = [f"Still under your max ${max_bid}",
+                     f"Win at ${max_bid} → Profit: ${profit:.0f}",
+                     f"{bids} bids · ends {end_text(item)}", warn]
+            actions = [{"action": "view", "label": "Bid now", "url": url, "clear": True}, skip_action(item)]
+            priority = 4
+        else:
+            title = f"Max ${max_bid} · {book_label(comp)} \U0001F528"
+            lines = [f"Bid ${price:.0f} now · {bids} bids",
+                     f"Win at ${max_bid} → Profit: ${profit:.0f}",
+                     f"Ends {end_text(item, with_left=True)} · {ship}", warn]
+            actions = [{"action": "view", "label": "Open auction", "url": url, "clear": True},
+                       {"action": "view", "label": "Comps", "url": comps_url(comp)}, skip_action(item)]
+            priority = 3
+    post_ntfy(title, lines, priority, url, item_image(item), actions, dry_run)
+
+
+def apply_skips(seen, now):
+    """Listings you tapped Skip on (the Skip button posts the item id to <topic>-skip)."""
+    topic = os.environ.get("NTFY_TOPIC")
+    if not topic:
+        return 0
+    try:
+        resp = requests.get(f"https://ntfy.sh/{topic}-skip/json", params={"poll": "1", "since": "48h"}, timeout=20)
+        resp.raise_for_status()
+    except requests.RequestException as e:
+        print("Could not read skips:", e, file=sys.stderr)
+        return 0
+    count = 0
+    for line in resp.text.splitlines():
         try:
-            local = datetime.fromisoformat(end.replace("Z", "+00:00")).astimezone(ZoneInfo(LOCAL_TZ))
-            end = local.strftime("%a %-I:%M %p %Z")
+            msg = json.loads(line)
         except ValueError:
-            end += " UTC"
-        lines.append(f"Current bid, {item.get('bidCount', 0)} bids, ends {end}")
-        lines.append(bid_advice(deal))
-        if not reminder:
-            lines.append("You'll get a reminder near the end if it's still a deal.")
-    body = "\n".join(lines)
-    if dry_run:
-        print(f"\n[ALERT] {title}\n{body}\n{item.get('itemWebUrl')}")
-        return
-    topic = os.environ["NTFY_TOPIC"]
-    requests.post(
-        f"https://ntfy.sh/{topic}",
-        data=body.encode("utf-8"),
-        headers={
-            "Title": ascii_only(title),
-            "Click": item.get("itemWebUrl", ""),
-            "Tags": tags,
-            "Priority": priority,
-        },
-        timeout=30,
-    ).raise_for_status()
+            continue
+        item_id = (msg.get("message") or "").strip()
+        if msg.get("event") != "message" or not item_id:
+            continue
+        entry = seen.setdefault(item_id, {"at": now.isoformat()})
+        if not entry.get("skipped"):
+            entry.update(skipped=True, reminded=True)
+            count += 1
+    return count
 
 
 # ---------------------------------------------------------------- main
@@ -823,6 +876,9 @@ def main():
     token = ebay_token()
 
     now = datetime.now(timezone.utc)
+    skipped_now = apply_skips(seen, now)
+    if skipped_now:
+        print(f"Skipped by you: {skipped_now}")
     end = now + timedelta(hours=cfg["auction_hours"])
     iso = lambda d: d.strftime("%Y-%m-%dT%H:%M:%SZ")
     common = ["deliveryCountry:US", "priceCurrency:USD"]
