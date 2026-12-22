@@ -1,8 +1,10 @@
-"""Absolute Batman eBay deal scanner.
+"""Absolute comics eBay deal scanner.
 
-Searches eBay (Browse API) for Absolute Batman listings, matches each one to a
-row in the comp sheet (issue + cover + grade), and sends a phone alert through
-ntfy when the price plus shipping is at or below DEAL_RATIO of market value.
+Searches eBay (Browse API) for Absolute Batman listings (plus the key issues of the
+other Absolute titles that have rows in the comp sheet), matches each one to a row
+(series + issue + cover + grade), and sends a phone alert through ntfy when the
+price plus shipping is at or below DEAL_RATIO of market value, or at least
+PROFIT_MIN dollars under market value.
 
 Settings come from environment variables (GitHub secrets / workflow env):
   EBAY_CLIENT_ID, EBAY_CLIENT_SECRET   eBay production keyset (required)
@@ -11,6 +13,7 @@ Settings come from environment variables (GitHub secrets / workflow env):
                                        falls back to comps.csv in this repo)
   DEAL_RATIO      default 0.5          alert when total <= ratio * market value
   MIN_SAVINGS     default 20           and market value - total >= this many dollars
+  PROFIT_MIN      default 50           also alert when market value - total >= this, at any ratio
   MAX_PRICE       default none         skip anything with a total above this
   AUCTION_HOURS   default 6            only auctions ending within this many hours
   REMIND_MINUTES  default 25           re-alert an auction this close to its end if still a deal
@@ -50,8 +53,8 @@ GLOBAL_EXCLUDE = [
     r"special", r"preview", r"replica", r"funko", r"figure", r"shirt", r"pgx",
     r"#\s*\d+\s*-\s*#?\s*\d+", r"\d+\s*-\s*\d+\s*(set|run|lot)",
     # other Absolute titles and spin-offs
-    r"beyond", r"ark\s*-?\s*m", r"arkham", r"absolute power", r"catwoman", r"green arrow",
-    r"superman", r"wonder woman", r"flash", r"martian manhunter", r"green lantern", r"darkseid",
+    # (a title naming two Absolute series is skipped in match_comp)
+    r"beyond", r"ark\s*-?\s*m", r"arkham", r"absolute power", r"darkseid",
     r"one[\s-]?shot",
     # homage / parody covers of other books that name-drop Absolute Batman
     r"kickstarter", r"homage", r"parody", r"trade dress", r"inspired", r"tribute", r"origins",
@@ -131,6 +134,7 @@ def load_comps():
         grade = str(row.get("Grade", "")).strip().lower()
         grade = "raw" if grade.startswith("raw") else grade
         comps.append({
+            "series": str(row.get("Series", "")).strip().lower() or "batman",
             "issue": int(issue),
             "cover": str(row.get("Cover", "")).strip() or "Cover A",
             "grade": grade,
@@ -144,11 +148,42 @@ def load_comps():
 
 # ---------------------------------------------------------------- title parsing
 
-ISSUE_RE = re.compile(
-    r"absolute\s+batman\s*(?:[-–:]\s*)?(?:\(?\s*20\d\d\s*\)?\s*)?(?:vol\.?\s*\d+\s*)?(?:issue\s*)?#?\s*(\d{1,3})"
-    r"(?!\s*[:/\-]\s*\d)(?![\d.])",
-    re.I,
-)
+# The Absolute titles. Keys match the sheet's Series column (blank = batman).
+SERIES = {
+    "batman": r"bat\s*-?\s*man",
+    "wonder woman": r"wonder\s*-?\s*woman",
+    "superman": r"super\s*-?\s*man",
+    "flash": r"flash",
+    "green lantern": r"green\s*-?\s*lantern",
+    "martian manhunter": r"martian\s*man\s*-?\s*hunter",
+    "catwoman": r"cat\s*-?\s*woman",
+    "green arrow": r"green\s*-?\s*arrow",
+}
+SERIES_NAME_RE = {k: word_re(v) for k, v in SERIES.items()}
+SERIES_SHORT = {"batman": "Ab", "wonder woman": "Abs Wonder Woman", "superman": "Abs Superman",
+                "flash": "Abs Flash", "green lantern": "Abs Green Lantern",
+                "martian manhunter": "Abs Martian Manhunter", "catwoman": "Abs Catwoman",
+                "green arrow": "Abs Green Arrow"}
+ISSUE_TAIL = (r"\s*(?:[-–:]\s*)?(?:\(?\s*20\d\d\s*\)?\s*)?(?:vol\.?\s*\d+\s*)?(?:issue\s*)?#?\s*(\d{1,3})"
+              r"(?!\s*[:/\-]\s*\d)(?![\d.])")
+ISSUE_RES = {k: re.compile(r"absolute\s+" + v + ISSUE_TAIL, re.I) for k, v in SERIES.items()}
+ISSUE_RE = ISSUE_RES["batman"]
+SERIES_START_RE = re.compile(r"absolute\s+(" + "|".join(SERIES.values()) + r")(?![a-z])", re.I)
+
+
+def parse_series(title):
+    """(series, reason). The series is the one right after 'Absolute'; a title that
+    names a second Absolute series is skipped (crossovers, mixed listings)."""
+    m = SERIES_START_RE.search(title)
+    if not m:
+        return None, "not an Absolute title"
+    series = next(k for k, r in SERIES_NAME_RE.items() if r.fullmatch(m.group(1)))
+    others = [k for k, r in SERIES_NAME_RE.items() if k != series and r.search(title)]
+    if others:
+        return None, "names another title"
+    return series, "ok"
+
+
 # Common misspellings and shorthand, rewritten to "absolute batman" before matching.
 MISSPELL_RE = re.compile(
     r"\b(?:absolute|absolut|absoulte|absolte|absolue|abslute|abs\.?)\s*bat\s*-?\s*m[ae]n\b", re.I
@@ -162,8 +197,8 @@ def normalize_title(title):
 HASH_RE = re.compile(r"#\s*(\d{1,3})(?![\d:])")
 
 
-def parse_issue(title):
-    m = ISSUE_RE.search(title)
+def parse_issue(title, series="batman"):
+    m = ISSUE_RES[series].search(title)
     return int(m.group(1)) if m else None
 
 
@@ -198,18 +233,19 @@ def match_comp(title, comps):
             return None, f"excluded word '{r.search(title).group(0)}'"
     if PRINTING_RE.search(title) and not FIRST_PRINT_RE.search(title):
         return None, "later printing"
-    if not re.search(r"absolute\s+batman", title, re.I):
-        return None, "not Absolute Batman"
-    issue = parse_issue(title)
+    series, why = parse_series(title)
+    if not series:
+        return None, why
+    issue = parse_issue(title, series)
     if issue is None:
         return None, "no issue number"
     grade = parse_grade(title)
     if grade is None:
         return None, "graded but grade unclear"
-    candidates = [c for c in comps if c["issue"] == issue and c["grade"] == grade
-                  and c["cover"].lower() != "later print"]
+    candidates = [c for c in comps if c["series"] == series and c["issue"] == issue
+                  and c["grade"] == grade and c["cover"].lower() != "later print"]
     if not candidates:
-        return None, f"no comp for #{issue} {grade}"
+        return None, "no comp" if series != "batman" else f"no comp for #{issue} {grade}"
     # Specific variant rows first, then Cover A.
     for c in sorted(candidates, key=lambda c: -len(c["include"])):
         if any(term_present(t, title) for t in c["exclude"]):
@@ -326,7 +362,7 @@ def lot_value(issues, comps, first_print):
     the sheet's "Later print" rows, or LOT_FALLBACK_VALUE when there's no such row."""
     cover = "cover a" if first_print else "later print"
     raw = {c["issue"]: c["value"] for c in comps if c["grade"] == "raw" and c["cover"].lower() == cover
-           and not c["include"]}
+           and not c["include"] and c.get("series", "batman") == "batman"}
     parts, guessed = [], 0
     for n in issues:
         v = raw.get(n)
@@ -405,7 +441,9 @@ def evaluate_lots(items, comps, cfg, seen, details=None, now=None):
         total = price + ship
         fp_value, fp_parts, fp_guessed = lot_value(issues, comps, True)
         lp_value, lp_parts, lp_guessed = lot_value(issues, comps, False)
-        fp_deal = total <= cfg["lot_ratio"] * fp_value and fp_value - total >= cfg["lot_min_savings"]
+        pm = cfg.get("profit_min", 50)
+        fp_deal = ((total <= cfg["lot_ratio"] * fp_value and fp_value - total >= cfg["lot_min_savings"])
+                   or fp_value - total >= pm)
 
         first_print, source = bool(FIRST_PRINT_RE.search(title)), "title"
         if not first_print and fp_deal and details:
@@ -426,8 +464,9 @@ def evaluate_lots(items, comps, cfg, seen, details=None, now=None):
                 "fp_value": fp_value, "lp_value": lp_value}
         if first_print and fp_deal:
             deals.append(dict(base, kind="deal", value=fp_value, parts=fp_parts, guessed=fp_guessed))
-        elif (not first_print and total <= cfg["lot_ratio"] * lp_value
-              and lp_value - total >= cfg["lot_min_savings"]):
+        elif not first_print and ((total <= cfg["lot_ratio"] * lp_value
+                                   and lp_value - total >= cfg["lot_min_savings"])
+                                  or lp_value - total >= pm):
             deals.append(dict(base, kind="deal", value=lp_value, parts=lp_parts, guessed=lp_guessed))
         elif (not first_print and 1 in issues and total <= lp_value
               and fp_value - total >= cfg["lot_min_savings"]):
@@ -466,7 +505,8 @@ def send_lot_alert(deal, cfg, dry_run):
         priority, tags = "default", "mag,package"
     else:
         pct = round(100 * deal["total"] / deal["value"])
-        title = f"LOT {kind}: {n} Absolute Batman books at {pct}% of value"
+        how = f"{pct}% of value" if pct <= 50 else f"${deal['value'] - deal['total']:.0f} under value"
+        title = f"LOT {kind}: {n} Absolute Batman books at {how}"
         top = sorted(deal["parts"], key=lambda p: -p[1])[:4]
         singles_net = deal["value"] * (1 - EBAY_FEE_RATE) - EBAY_ORDER_FEE * n
         lines = [
@@ -484,7 +524,8 @@ def send_lot_alert(deal, cfg, dry_run):
         if deal["guessed"]:
             lines.append(f"{deal['guessed']} issue(s) counted at ${LOT_FALLBACK_VALUE:.0f} each (no price in the sheet yet).")
         lines.append("Check photos: condition, printings and that every issue is really there.")
-        max_bid = int(cfg["lot_ratio"] * deal["value"] - deal["ship"])
+        max_bid = int(max(cfg["lot_ratio"] * deal["value"], deal["value"] - cfg.get("profit_min", 50))
+                      - deal["ship"])
         priority, tags = "high", "package,moneybag"
     if deal["auction"]:
         lines.insert(3, lot_auction_line(item, max_bid))
@@ -520,6 +561,8 @@ def ebay_token():
 AUCTION_MARK = "_last_auction_scan"  # stored in seen.json
 MISSPELL_QUERY = "(absolut,abs,absoulte,absolte,abslute) batman"
 LOT_QUERY = "absolute batman (lot,run,set,bundle,complete,issues)"
+# Key issues of the other Absolute titles (only books with sheet rows can alert).
+KEYS_QUERY = "absolute (wonder,superman,flash,lantern,manhunter)"
 
 
 def ebay_search(token, filters, sort, pages=2, q="absolute batman"):
@@ -613,17 +656,39 @@ def apply_ship_estimate(comp, ship, ship_known):
     return ASSUMED_SHIP["raw" if comp["grade"] == "raw" else "graded"], True
 
 
+def deal_rules():
+    return (float(os.environ.get("DEAL_RATIO") or 0.5), float(os.environ.get("MIN_SAVINGS") or 20),
+            float(os.environ.get("PROFIT_MIN") or 50))
+
+
+def is_deal(value, total, cfg=None):
+    """A deal is at or under DEAL_RATIO of market (with at least MIN_SAVINGS off),
+    or at least PROFIT_MIN dollars under market at any ratio."""
+    ratio, min_savings, profit_min = (cfg["ratio"], cfg["min_savings"], cfg.get("profit_min", 50)) if cfg else deal_rules()
+    spread = value - total
+    return (total <= ratio * value and spread >= min_savings) or spread >= profit_min
+
+
+def net_profit(value, cost):
+    """Profit if you resell at market value on eBay (buyer pays your shipping)."""
+    return value * (1 - EBAY_FEE_RATE) - EBAY_ORDER_FEE - cost
+
+
+def book_label(comp):
+    return f"{SERIES_SHORT.get(comp.get('series', 'batman'), 'Abs')} #{comp['issue']} {comp['grade'].upper()}"
+
+
 def bid_advice(deal):
-    """Suggested max bid (keeps the all-in cost at DEAL_RATIO of market) and the
-    estimated profit if you win at that bid and resell at market value."""
+    """Suggested max bid (the higher of DEAL_RATIO of market and PROFIT_MIN under
+    market, all-in) and the estimated profit if you win at that bid."""
     comp = deal["comp"]
-    ratio = float(os.environ.get("DEAL_RATIO") or 0.5)
-    ceiling = ratio * comp["value"] - deal["ship"]
+    ratio, _, profit_min = deal_rules()
+    ceiling = max(ratio * comp["value"], comp["value"] - profit_min) - deal["ship"]
     max_bid = int(ceiling)  # round down to whole dollars
     if max_bid <= deal["price"]:
-        return f"Already past the 50% max bid (${max_bid}). Skip unless you want it."
+        return f"Already past the max bid (${max_bid}). Skip unless you want it."
     cost = max_bid + deal["ship"]
-    profit = comp["value"] * (1 - EBAY_FEE_RATE) - EBAY_ORDER_FEE - cost
+    profit = net_profit(comp["value"], cost)
     ship_note = f" (assumes ${deal['ship']:.0f} shipping)" if deal.get("ship_estimated") else ""
     return (f"MAX BID ${max_bid}{ship_note}. "
             f"Win at that and resell at market: about ${profit:.0f} profit after eBay fees (buyer pays your shipping).")
@@ -634,23 +699,29 @@ def send_alert(deal, dry_run, reminder=False):
     reminder shortly before the end if the price is still a deal."""
     item, comp = deal["item"], deal["comp"]
     pct = round(100 * deal["total"] / comp["value"])
-    book = f"#{comp['issue']} {comp['cover']} {comp['grade'].upper()}"
+    under = comp["value"] - deal["total"]
+    book = book_label(comp)
+    if comp["cover"].lower() != "cover a":
+        book += f" {comp['cover']}"
+    how = f"{pct}% of market" if pct <= 50 else f"${under:.0f} under market"
     if not deal["auction"]:
-        title = f"BUY IT NOW: {book} at {pct}% of market"
+        title = f"BUY IT NOW: {book} at {how}"
         priority, tags = "urgent", "rotating_light,moneybag"
     elif reminder:
         mins = max(1, round(deal.get("minutes_left") or 0))
-        title = f"ENDING IN {mins} MIN: {book} still at {pct}% of market"
+        title = f"ENDING IN {mins} MIN: {book} still at {how}"
         priority, tags = "high", "alarm_clock,bat"
     else:
-        title = f"AUCTION: {book} at {pct}% of market"
+        title = f"AUCTION: {book} at {how}"
         priority, tags = "default", "bat"
     ship_txt = f"+ ~${deal['ship']:.2f} ship (estimated)" if deal.get("ship_estimated") else f"+ ${deal['ship']:.2f} ship"
     lines = [
         item.get("title", ""),
         f"${deal['price']:.2f} {ship_txt} = ${deal['total']:.2f}",
-        f"Market ${comp['value']:.2f}, saving ${comp['value'] - deal['total']:.2f}",
+        f"Market ${comp['value']:.2f} ({pct}%), ${under:.2f} under market",
     ]
+    if not deal["auction"]:
+        lines.append(f"Resell at market: about ${net_profit(comp['value'], deal['total']):.0f} profit after eBay fees.")
     if deal["auction"]:
         end = item.get("itemEndDate", "")
         try:
@@ -698,7 +769,7 @@ def evaluate(items, comps, cfg, seen):
         total = price + ship
         if cfg["max_price"] and total > cfg["max_price"]:
             continue
-        if total > cfg["ratio"] * comp["value"] or comp["value"] - total < cfg["min_savings"]:
+        if not is_deal(comp["value"], total, cfg):
             continue
         if item_id in seen:
             continue
@@ -726,7 +797,7 @@ def auction_reminders(items, comps, cfg, seen, now):
             continue
         ship, ship_est = apply_ship_estimate(comp, ship, ship_known)
         total = price + ship
-        if total > cfg["ratio"] * comp["value"] or comp["value"] - total < cfg["min_savings"]:
+        if not is_deal(comp["value"], total, cfg):
             print(f"No reminder for {item.get('itemId')}: price rose to ${total:.2f}")
             continue
         due.append({"item": item, "comp": comp, "price": price, "ship": ship, "ship_known": ship_known,
@@ -738,6 +809,7 @@ def main():
     cfg = {
         "ratio": float(os.environ.get("DEAL_RATIO") or 0.5),
         "min_savings": float(os.environ.get("MIN_SAVINGS") or 20),
+        "profit_min": float(os.environ.get("PROFIT_MIN") or 50),
         "max_price": money(os.environ.get("MAX_PRICE")),
         "auction_hours": float(os.environ.get("AUCTION_HOURS") or 6),
         "remind_minutes": float(os.environ.get("REMIND_MINUTES") or 25),
@@ -757,6 +829,8 @@ def main():
     bin_items = ebay_search(token, common + ["buyingOptions:{FIXED_PRICE|BEST_OFFER}"], "newlyListed")
     bin_items += ebay_search(token, common + ["buyingOptions:{FIXED_PRICE|BEST_OFFER}"], "newlyListed",
                              pages=1, q=MISSPELL_QUERY)
+    bin_items += ebay_search(token, common + ["buyingOptions:{FIXED_PRICE|BEST_OFFER}"], "newlyListed",
+                             pages=1, q=KEYS_QUERY)
     lot_items = ebay_search(token, common + ["buyingOptions:{FIXED_PRICE|BEST_OFFER}"], "newlyListed",
                             pages=1, q=LOT_QUERY)
 
@@ -774,6 +848,10 @@ def main():
         auction_items += ebay_search(
             token, common + ["buyingOptions:{AUCTION}", f"itemEndDate:[{iso(now)}..{iso(end)}]"], "endingSoonest",
             pages=1, q=MISSPELL_QUERY,
+        )
+        auction_items += ebay_search(
+            token, common + ["buyingOptions:{AUCTION}", f"itemEndDate:[{iso(now)}..{iso(end)}]"], "endingSoonest",
+            pages=1, q=KEYS_QUERY,
         )
         lot_items += ebay_search(
             token, common + ["buyingOptions:{AUCTION}", f"itemEndDate:[{iso(now)}..{iso(end)}]"], "endingSoonest",
