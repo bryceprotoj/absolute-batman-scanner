@@ -15,7 +15,7 @@ Settings come from environment variables (GitHub secrets / workflow env):
   MIN_SAVINGS     default 20           and market value - total >= this many dollars
   PROFIT_MIN      default 50           also alert when market value - total >= this, at any ratio
   MAX_PRICE       default none         skip anything with a total above this
-  AUCTION_HOURS   default 6            only auctions ending within this many hours
+  AUCTION_HOURS   default 2            only auctions ending within this many hours
   REMIND_MINUTES  default 25           re-alert an auction this close to its end if still a deal
   AUCTION_EVERY   default 15           minutes between auction searches (Buy It Now runs every time)
   LOT_RATIO       default 0.5          alert on a lot when its total <= ratio * the books' combined value
@@ -435,7 +435,7 @@ def evaluate_lots(items, comps, cfg, seen, details=None, now=None):
         if item_id in seen:
             continue
         price, ship, ship_known, auction = listing_total(item)
-        if price is None:
+        if price is None or (auction and too_far_off(item, cfg)):
             continue
         if not ship_known:
             ship = LOT_SHIP_GUESS
@@ -806,6 +806,14 @@ def apply_skips(seen, now):
 
 # ---------------------------------------------------------------- main
 
+def too_far_off(item, cfg):
+    """True for an auction ending later than AUCTION_HOURS from now. Some auctions
+    come back from the Buy It Now searches (or past eBay's end-date filter), so the
+    window is checked here too."""
+    left = minutes_left(item, datetime.now(timezone.utc))
+    return left is not None and left > cfg.get("auction_hours", 2) * 60
+
+
 def evaluate(items, comps, cfg, seen):
     deals, skipped = [], {}
     for item in items:
@@ -825,6 +833,9 @@ def evaluate(items, comps, cfg, seen):
         if not is_deal(comp["value"], total, cfg):
             continue
         if item_id in seen:
+            continue
+        if auction and too_far_off(item, cfg):
+            skipped["auction ends too late"] = skipped.get("auction ends too late", 0) + 1
             continue
         deals.append({"item": item, "comp": comp, "price": price, "ship": ship, "ship_known": ship_known,
                       "ship_estimated": ship_est, "total": total, "auction": auction})
@@ -864,7 +875,7 @@ def main():
         "min_savings": float(os.environ.get("MIN_SAVINGS") or 20),
         "profit_min": float(os.environ.get("PROFIT_MIN") or 50),
         "max_price": money(os.environ.get("MAX_PRICE")),
-        "auction_hours": float(os.environ.get("AUCTION_HOURS") or 6),
+        "auction_hours": float(os.environ.get("AUCTION_HOURS") or 2),
         "remind_minutes": float(os.environ.get("REMIND_MINUTES") or 25),
         "auction_every": float(os.environ.get("AUCTION_EVERY") or 15),
         "lot_ratio": float(os.environ.get("LOT_RATIO") or 0.5),
