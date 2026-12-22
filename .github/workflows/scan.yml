@@ -52,8 +52,9 @@ jobs:
           # Settings > Secrets and variables > Actions > Variables.
           DEAL_RATIO: ${{ vars.DEAL_RATIO || '0.5' }}
           MIN_SAVINGS: ${{ vars.MIN_SAVINGS || '20' }}
+          PROFIT_MIN: ${{ vars.PROFIT_MIN || '50' }}   # also alert when this many dollars under market
           MAX_PRICE: ${{ vars.MAX_PRICE }}
-          AUCTION_HOURS: ${{ vars.AUCTION_HOURS || '6' }}
+          AUCTION_HOURS: ${{ vars.AUCTION_HOURS || '2' }} # only auctions ending within 2 hours
           LOCAL_TZ: America/Chicago
         run: python scanner.py
 
