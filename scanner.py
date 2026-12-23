@@ -3,8 +3,9 @@
 Searches eBay (Browse API) for Absolute Batman listings (plus the key issues of the
 other Absolute titles that have rows in the comp sheet), matches each one to a row
 (series + issue + cover + grade), and sends a phone alert through ntfy when the
-price plus shipping is at or below DEAL_RATIO of market value, or at least
-PROFIT_MIN dollars under market value.
+price plus shipping is at or below DEAL_RATIO of market value (HIGH_RATIO for books
+worth HIGH_VALUE or more), or it would clear PROFIT_MIN dollars after Whatnot fees
+if resold at market value.
 
 Settings come from environment variables (GitHub secrets / workflow env):
   EBAY_CLIENT_ID, EBAY_CLIENT_SECRET   eBay production keyset (required)
@@ -13,7 +14,9 @@ Settings come from environment variables (GitHub secrets / workflow env):
                                        falls back to comps.csv in this repo)
   DEAL_RATIO      default 0.5          alert when total <= ratio * market value
   MIN_SAVINGS     default 20           and market value - total >= this many dollars
-  PROFIT_MIN      default 50           also alert when market value - total >= this, at any ratio
+  HIGH_RATIO      default 0.6          ratio used instead for books worth HIGH_VALUE or more
+  HIGH_VALUE      default 100          market value where HIGH_RATIO starts
+  PROFIT_MIN      default 50           also alert when profit after Whatnot fees >= this, at any ratio
   MAX_PRICE       default none         skip anything with a total above this
   AUCTION_HOURS   default 2            only auctions ending within this many hours
   REMIND_MINUTES  default 25           re-alert an auction this close to its end if still a deal
@@ -455,8 +458,9 @@ def evaluate_lots(items, comps, cfg, seen, details=None, now=None):
         fp_value, fp_parts, fp_guessed = lot_value(issues, comps, True)
         lp_value, lp_parts, lp_guessed = lot_value(issues, comps, False)
         pm = cfg.get("profit_min", 50)
+        n_books = len(issues)
         fp_deal = ((total <= cfg["lot_ratio"] * fp_value and fp_value - total >= cfg["lot_min_savings"])
-                   or fp_value - total >= pm)
+                   or lot_net(fp_value, n_books, total) >= pm)
 
         first_print, source = bool(FIRST_PRINT_RE.search(title)), "title"
         if not first_print and fp_deal and details:
@@ -479,7 +483,7 @@ def evaluate_lots(items, comps, cfg, seen, details=None, now=None):
             deals.append(dict(base, kind="deal", value=fp_value, parts=fp_parts, guessed=fp_guessed))
         elif not first_print and ((total <= cfg["lot_ratio"] * lp_value
                                    and lp_value - total >= cfg["lot_min_savings"])
-                                  or lp_value - total >= pm):
+                                  or lot_net(lp_value, n_books, total) >= pm):
             deals.append(dict(base, kind="deal", value=lp_value, parts=lp_parts, guessed=lp_guessed))
         elif (not first_print and 1 in issues and total <= lp_value
               and fp_value - total >= cfg["lot_min_savings"]):
@@ -505,7 +509,7 @@ def send_lot_alert(deal, cfg, dry_run):
         priority = 3
     else:
         title = f"${deal['price']:.0f} · Ab lot #{ranges} ({n} books) \U0001F4E6"
-        net = deal["value"] * (1 - EBAY_FEE_RATE) - EBAY_ORDER_FEE * n - deal["total"]
+        net = lot_net(deal["value"], n, deal["total"])
         if deal["first_print"]:
             where = "title" if deal["source"] == "title" else "listing"
             lines = [f"Worth ${deal['fp_value']:.0f} as 1st prints",
@@ -517,7 +521,8 @@ def send_lot_alert(deal, cfg, dry_run):
                      f"{kind} · {ship} · printing not stated"]
         if deal["guessed"]:
             lines.append(f"{deal['guessed']} issue(s) guessed at ${LOT_FALLBACK_VALUE:.0f}")
-        max_bid = int(max(cfg["lot_ratio"] * deal["value"], deal["value"] - cfg.get("profit_min", 50))
+        fees = deal["value"] - lot_net(deal["value"], n, 0)
+        max_bid = int(max(cfg["lot_ratio"] * deal["value"], deal["value"] - fees - cfg.get("profit_min", 50))
                       - deal["ship"])
         priority = 4
     if deal["auction"]:
@@ -626,9 +631,12 @@ def minutes_left(item, now):
     return (end - now).total_seconds() / 60
 
 
-# For the profit estimate on auction alerts (rough figures, change to match your selling).
-EBAY_FEE_RATE = 0.1325      # eBay final value fee for comics
-EBAY_ORDER_FEE = 0.40       # per-order fee
+# Resale fees: you resell on Whatnot (rough US figures, change to match your selling).
+WN_COMMISSION = 0.08        # Whatnot commission on the sale price
+WN_PROCESSING = 0.029       # payment processing on the whole order (price + shipping + tax)
+WN_ORDER_FEE = 0.30         # per-order processing fee
+WN_BUYER_SHIP = 5.0         # shipping your buyer pays (processing is charged on it)
+WN_TAX = 0.08               # rough sales tax the buyer pays (processing is charged on it)
 # Shipping to assume when a listing doesn't show its cost (calculated shipping).
 ASSUMED_SHIP = {"raw": 8.0, "graded": 15.0}
 # Your buyer pays shipping when you resell, so nothing is taken out for it here.
@@ -642,21 +650,52 @@ def apply_ship_estimate(comp, ship, ship_known):
 
 
 def deal_rules():
-    return (float(os.environ.get("DEAL_RATIO") or 0.5), float(os.environ.get("MIN_SAVINGS") or 20),
-            float(os.environ.get("PROFIT_MIN") or 50))
+    return {
+        "ratio": float(os.environ.get("DEAL_RATIO") or 0.5),
+        "high_ratio": float(os.environ.get("HIGH_RATIO") or 0.6),
+        "high_value": float(os.environ.get("HIGH_VALUE") or 100),
+        "min_savings": float(os.environ.get("MIN_SAVINGS") or 20),
+        "profit_min": float(os.environ.get("PROFIT_MIN") or 50),
+    }
 
 
-def is_deal(value, total, cfg=None):
-    """A deal is at or under DEAL_RATIO of market (with at least MIN_SAVINGS off),
-    or at least PROFIT_MIN dollars under market at any ratio."""
-    ratio, min_savings, profit_min = (cfg["ratio"], cfg["min_savings"], cfg.get("profit_min", 50)) if cfg else deal_rules()
-    spread = value - total
-    return (total <= ratio * value and spread >= min_savings) or spread >= profit_min
+def ratio_for(value, cfg=None):
+    cfg = cfg or deal_rules()
+    if value >= cfg.get("high_value", 100):
+        return cfg.get("high_ratio", 0.6)
+    return cfg["ratio"]
+
+
+def whatnot_fees(price):
+    """Whatnot fees on one sale at this price."""
+    order = price * (1 + WN_TAX) + WN_BUYER_SHIP
+    return WN_COMMISSION * price + WN_PROCESSING * order + WN_ORDER_FEE
 
 
 def net_profit(value, cost):
-    """Profit if you resell at market value on eBay (buyer pays your shipping)."""
-    return value * (1 - EBAY_FEE_RATE) - EBAY_ORDER_FEE - cost
+    """Profit if you resell at market value on Whatnot (buyer pays your shipping)."""
+    return value - whatnot_fees(value) - cost
+
+
+def lot_net(value, n, cost):
+    """Profit selling a lot's books one at a time on Whatnot."""
+    n = max(n, 1)
+    return value - whatnot_fees(value / n) * n - cost
+
+
+def is_deal(value, total, cfg=None):
+    """A deal is at or under the ratio for its value (with at least MIN_SAVINGS off),
+    or it clears PROFIT_MIN after Whatnot fees at any ratio."""
+    cfg = cfg or deal_rules()
+    spread = value - total
+    return ((total <= ratio_for(value, cfg) * value and spread >= cfg["min_savings"])
+            or net_profit(value, total) >= cfg.get("profit_min", 50))
+
+
+def max_cost(value, cfg=None):
+    """Most you can pay all-in and still call it a deal."""
+    cfg = cfg or deal_rules()
+    return max(ratio_for(value, cfg) * value, value - whatnot_fees(value) - cfg.get("profit_min", 50))
 
 
 def book_label(comp, short=False):
@@ -668,9 +707,7 @@ def book_label(comp, short=False):
 
 
 def max_bid_for(deal):
-    ratio, _, profit_min = deal_rules()
-    comp = deal["comp"]
-    return int(max(ratio * comp["value"], comp["value"] - profit_min) - deal["ship"])
+    return int(max_cost(deal["comp"]["value"]) - deal["ship"])
 
 
 def bid_advice(deal):
@@ -679,7 +716,7 @@ def bid_advice(deal):
     if max_bid <= deal["price"]:
         return f"Already past the max bid (${max_bid}). Skip unless you want it."
     profit = net_profit(deal["comp"]["value"], max_bid + deal["ship"])
-    return f"MAX BID ${max_bid}. Win at ${max_bid} -> Profit: ${profit:.0f} after eBay fees."
+    return f"MAX BID ${max_bid}. Win at ${max_bid} -> Profit: ${profit:.0f} after Whatnot fees."
 
 
 def ship_text(ship, known, estimated=False):
@@ -886,6 +923,8 @@ def main():
         "ratio": float(os.environ.get("DEAL_RATIO") or 0.5),
         "min_savings": float(os.environ.get("MIN_SAVINGS") or 20),
         "profit_min": float(os.environ.get("PROFIT_MIN") or 50),
+        "high_ratio": float(os.environ.get("HIGH_RATIO") or 0.6),
+        "high_value": float(os.environ.get("HIGH_VALUE") or 100),
         "max_price": money(os.environ.get("MAX_PRICE")),
         "auction_hours": float(os.environ.get("AUCTION_HOURS") or 2),
         "remind_minutes": float(os.environ.get("REMIND_MINUTES") or 25),
